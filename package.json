@@ -1,0 +1,17 @@
+{
+  "name": "arrasio-canvas-optimizer",
+  "version": "0.0.1",
+  "private": true,
+  "scripts": {
+    "check": "node --check index.js",
+    "lint": "eslint index.js scripts/*.js test/",
+    "test": "node --test",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "eslint": "^10.17.0",
+    "globals": "^17.15.1",
+    "typescript": "^7.1.2"
+  }
+}

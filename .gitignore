@@ -1,0 +1,10 @@
+/*
+
+!/scripts/
+!/test/
+!/.gitignore
+!/eslint.config.mjs
+!/index.js
+!/package-lock.json
+!/package.json
+!/tsconfig.json
