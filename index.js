@@ -1,12 +1,14 @@
 // ==UserScript==
 // @name         arras.io canvas optimizer
-// @namespace    https://gist.github.com/zarathos364
+// @namespace    https://github.com/zarathos364/arras.io-canvas-optimizer
 // @version      0.0.1
 // @description  Optimizes Canvas 2D rendering on arras.io via caching, state memoization, and draw-call reduction.
 // @match        *://arras.io/*
 // @run-at       document-start
 // @grant        none
 // @license      MIT
+// @updateURL    https://raw.githubusercontent.com/zarathos364/arras.io-canvas-optimizer/refs/heads/main/index.js
+// @downloadURL  https://raw.githubusercontent.com/zarathos364/arras.io-canvas-optimizer/refs/heads/main/index.js
 // ==/UserScript==
 
 (() => {
