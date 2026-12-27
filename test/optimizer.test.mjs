@@ -91,10 +91,7 @@ function createEnvironment() {
   }
 
   for (const name of PATH_MUTATING_METHODS) {
-    MockContext2D.prototype[name] = function(...args) {
-      this.__calls[name] = (this.__calls[name] || 0) + 1;
-      this.__lastMutatorArgs = args;
-    };
+    MockContext2D.prototype[name] = createPathMutatorMock(name);
   }
 
   for (const prop of STATE_PROPS) {
@@ -170,6 +167,13 @@ function createEnvironment() {
   return {
     createCanvas: () => new MockHTMLCanvasElement(),
     createdCanvases,
+  };
+}
+
+function createPathMutatorMock(name) {
+  return function(...args) {
+    this.__calls[name] = (this.__calls[name] || 0) + 1;
+    this.__lastMutatorArgs = args;
   };
 }
 

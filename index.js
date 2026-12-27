@@ -372,6 +372,19 @@
   }
 
   /**
+   * Wraps a path-mutating method so calling it invalidates the circle path.
+   *
+   * @param {(...args: any[]) => any} original
+   * @return {(this: CanvasRenderingContext2D, ...args: any[]) => any}
+   */
+  function createPathInvalidationHook(original) {
+    return function(...args) {
+      invalidateCirclePath(this);
+      return original.apply(this, args);
+    };
+  }
+
+  /**
    * Invalidates the circle fast path when other path methods are called.
    */
   function installPathInvalidationHooks() {
@@ -381,13 +394,7 @@
       if (typeof original !== 'function') {
         continue;
       }
-      methods[name] = /**
-                       * @this {!CanvasRenderingContext2D}
-                       * @param {...*} args
-                       */ function(...args) {
-        invalidateCirclePath(this);
-        return original.apply(this, args);
-      };
+      methods[name] = createPathInvalidationHook(original);
     }
   }
 

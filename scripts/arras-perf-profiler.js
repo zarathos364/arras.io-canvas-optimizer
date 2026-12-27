@@ -16,6 +16,16 @@
   const STALL_THRESHOLD_MS = 250;
   const TIMER_INTERVAL_MS = 100;
   const FRAME_THRESHOLDS_MS = [50, 100, 250, 500, 1000];
+  const FRAME_BUCKET_BOUNDS = [
+    {maxMs: 20, label: '<=20'},
+    {maxMs: 34, label: '20-34'},
+    {maxMs: 50, label: '34-50'},
+    {maxMs: 100, label: '50-100'},
+    {maxMs: 250, label: '100-250'},
+    {maxMs: 500, label: '250-500'},
+    {maxMs: 1000, label: '500-1000'},
+    {maxMs: Infinity, label: '>1000'},
+  ];
   const CANVAS_METHODS = [
     'beginPath',
     'arc',
@@ -70,6 +80,13 @@
     };
   }
 
+  function createCanvasCounterHook(name, original, counts) {
+    return function() {
+      counts[name] = (counts[name] || 0) + 1;
+      return original.apply(this, arguments);
+    };
+  }
+
   function installCanvasCounters(counts) {
     const proto = CanvasRenderingContext2D.prototype;
     const originals = {};
@@ -79,10 +96,7 @@
         continue;
       }
       originals[name] = original;
-      proto[name] = function() {
-        counts[name] = (counts[name] || 0) + 1;
-        return original.apply(this, arguments);
-      };
+      proto[name] = createCanvasCounterHook(name, original, counts);
     }
     return originals;
   }
@@ -189,53 +203,23 @@
     current.timerId = setTimeout(onTimerTick, TIMER_INTERVAL_MS);
   }
 
-  function buildReport(current, endTime) {
-    let hiddenMs = current.hiddenMs;
-    if (current.hidden && current.hiddenStart !== null) {
-      hiddenMs += endTime - current.hiddenStart;
+  function buildFrameBuckets(intervals) {
+    const buckets = {};
+    for (const bucket of FRAME_BUCKET_BOUNDS) {
+      buckets[bucket.label] = 0;
     }
-    const durationMs = endTime - current.startTime;
-    const activeMs = Math.max(0, durationMs - hiddenMs);
-    const activeSeconds = activeMs / 1000;
-    const activeMinutes = activeMs / 60000;
-
-    const intervals = current.frameIntervals.slice().sort((a, b) => a - b);
-    const frameCount = intervals.length;
-    let intervalSum = 0;
     for (const value of intervals) {
-      intervalSum += value;
-    }
-
-    const buckets = {
-      '<=20': 0,
-      '20-34': 0,
-      '34-50': 0,
-      '50-100': 0,
-      '100-250': 0,
-      '250-500': 0,
-      '500-1000': 0,
-      '>1000': 0,
-    };
-    for (const value of intervals) {
-      if (value <= 20) {
-        buckets['<=20']++;
-      } else if (value <= 34) {
-        buckets['20-34']++;
-      } else if (value <= 50) {
-        buckets['34-50']++;
-      } else if (value <= 100) {
-        buckets['50-100']++;
-      } else if (value <= 250) {
-        buckets['100-250']++;
-      } else if (value <= 500) {
-        buckets['250-500']++;
-      } else if (value <= 1000) {
-        buckets['500-1000']++;
-      } else {
-        buckets['>1000']++;
+      for (const bucket of FRAME_BUCKET_BOUNDS) {
+        if (value <= bucket.maxMs) {
+          buckets[bucket.label]++;
+          break;
+        }
       }
     }
+    return buckets;
+  }
 
+  function buildFrameOverCounts(intervals, activeMinutes) {
     const over = {};
     for (const threshold of FRAME_THRESHOLDS_MS) {
       let count = 0;
@@ -249,65 +233,117 @@
         perMinute: activeMinutes > 0 ? round2(count / activeMinutes) : 0,
       };
     }
+    return over;
+  }
 
-    const worstStalls = current.stalls
-        .slice()
-        .sort((a, b) => b.durationMs - a.durationMs)
-        .slice(0, 15);
-
-    const lags = current.timerLags.slice().sort((a, b) => a - b);
-    let eventLoopLagMs = null;
-    if (lags.length > 0) {
-      let over100 = 0;
-      let over250 = 0;
-      for (const lag of lags) {
-        if (lag >= 100) {
-          over100++;
-        }
-        if (lag >= 250) {
-          over250++;
-        }
-      }
-      eventLoopLagMs = {
-        samples: lags.length,
-        p50Ms: round2(percentile(lags, 50)),
-        p95Ms: round2(percentile(lags, 95)),
-        p99Ms: round2(percentile(lags, 99)),
-        maxMs: round2(lags[lags.length - 1]),
-        over100,
-        over250,
-      };
+  function buildFramesReport(intervals, activeSeconds, activeMinutes) {
+    const frameCount = intervals.length;
+    let intervalSum = 0;
+    for (const value of intervals) {
+      intervalSum += value;
     }
-
-    const longTasks = {
-      supported: current.longTasks.supported,
-      count: current.longTasks.count,
-      totalMs: round2(current.longTasks.totalMs),
-      maxMs: round2(current.longTasks.maxMs),
-      over100: current.longTasks.over100,
-      over250: current.longTasks.over250,
+    return {
+      count: frameCount,
+      activeFps: activeSeconds > 0 ? round2(frameCount / activeSeconds) : 0,
+      meanMs: frameCount > 0 ? round2(intervalSum / frameCount) : 0,
+      p50Ms: round2(percentile(intervals, 50)),
+      p90Ms: round2(percentile(intervals, 90)),
+      p95Ms: round2(percentile(intervals, 95)),
+      p99Ms: round2(percentile(intervals, 99)),
+      maxMs: frameCount > 0 ? round2(intervals[frameCount - 1]) : 0,
+      buckets: buildFrameBuckets(intervals),
+      over: buildFrameOverCounts(intervals, activeMinutes),
     };
+  }
 
-    const canvasCalls = {instrumented: Boolean(current.canvasOriginals)};
-    if (current.canvasOriginals) {
-      const counts = {};
-      const perSecond = {};
-      for (const name of Object.keys(current.canvasCounts)) {
-        const count = current.canvasCounts[name];
-        if (!count) {
-          continue;
-        }
-        counts[name] = count;
-        perSecond[name] = activeSeconds > 0 ? round2(count / activeSeconds) : 0;
-      }
-      canvasCalls.counts = counts;
-      canvasCalls.perSecond = perSecond;
+  function buildStallsReport(stalls, activeMinutes) {
+    return {
+      thresholdMs: STALL_THRESHOLD_MS,
+      count: stalls.length,
+      perMinute: activeMinutes > 0 ?
+        round2(stalls.length / activeMinutes) :
+        0,
+      worst: stalls
+          .slice()
+          .sort((a, b) => b.durationMs - a.durationMs)
+          .slice(0, 15),
+    };
+  }
+
+  function buildEventLoopLagReport(timerLags) {
+    const lags = timerLags.slice().sort((a, b) => a - b);
+    if (lags.length === 0) {
+      return null;
     }
+    let over100 = 0;
+    let over250 = 0;
+    for (const lag of lags) {
+      if (lag >= 100) {
+        over100++;
+      }
+      if (lag >= 250) {
+        over250++;
+      }
+    }
+    return {
+      samples: lags.length,
+      p50Ms: round2(percentile(lags, 50)),
+      p95Ms: round2(percentile(lags, 95)),
+      p99Ms: round2(percentile(lags, 99)),
+      maxMs: round2(lags[lags.length - 1]),
+      over100,
+      over250,
+    };
+  }
 
+  function buildLongTasksReport(longTasks) {
+    return {
+      supported: longTasks.supported,
+      count: longTasks.count,
+      totalMs: round2(longTasks.totalMs),
+      maxMs: round2(longTasks.maxMs),
+      over100: longTasks.over100,
+      over250: longTasks.over250,
+    };
+  }
+
+  function buildCanvasCallsReport(canvasOriginals, canvasCounts, activeSeconds) {
+    const canvasCalls = {instrumented: Boolean(canvasOriginals)};
+    if (!canvasOriginals) {
+      return canvasCalls;
+    }
+    const counts = {};
+    const perSecond = {};
+    for (const name of Object.keys(canvasCounts)) {
+      const count = canvasCounts[name];
+      if (!count) {
+        continue;
+      }
+      counts[name] = count;
+      perSecond[name] = activeSeconds > 0 ? round2(count / activeSeconds) : 0;
+    }
+    canvasCalls.counts = counts;
+    canvasCalls.perSecond = perSecond;
+    return canvasCalls;
+  }
+
+  function buildMemoryReport(memoryStart) {
     const memoryEnd = readMemory();
-    const memory = current.memoryStart || memoryEnd ?
-      {start: current.memoryStart, end: memoryEnd} :
+    return memoryStart || memoryEnd ?
+      {start: memoryStart, end: memoryEnd} :
       null;
+  }
+
+  function buildReport(current, endTime) {
+    let hiddenMs = current.hiddenMs;
+    if (current.hidden && current.hiddenStart !== null) {
+      hiddenMs += endTime - current.hiddenStart;
+    }
+    const durationMs = endTime - current.startTime;
+    const activeMs = Math.max(0, durationMs - hiddenMs);
+    const activeSeconds = activeMs / 1000;
+    const activeMinutes = activeMs / 60000;
+    const intervals = current.frameIntervals.slice().sort((a, b) => a - b);
 
     return {
       profiler: PROFILER_NAME,
@@ -320,30 +356,13 @@
       hiddenMs: round2(hiddenMs),
       visibilityChanges: current.visibilityChanges,
       environment: current.environment,
-      frames: {
-        count: frameCount,
-        activeFps: activeSeconds > 0 ? round2(frameCount / activeSeconds) : 0,
-        meanMs: frameCount > 0 ? round2(intervalSum / frameCount) : 0,
-        p50Ms: round2(percentile(intervals, 50)),
-        p90Ms: round2(percentile(intervals, 90)),
-        p95Ms: round2(percentile(intervals, 95)),
-        p99Ms: round2(percentile(intervals, 99)),
-        maxMs: frameCount > 0 ? round2(intervals[frameCount - 1]) : 0,
-        buckets,
-        over,
-      },
-      stalls: {
-        thresholdMs: STALL_THRESHOLD_MS,
-        count: current.stalls.length,
-        perMinute: activeMinutes > 0 ?
-          round2(current.stalls.length / activeMinutes) :
-          0,
-        worst: worstStalls,
-      },
-      eventLoopLagMs,
-      longTasks,
-      canvasCalls,
-      memory,
+      frames: buildFramesReport(intervals, activeSeconds, activeMinutes),
+      stalls: buildStallsReport(current.stalls, activeMinutes),
+      eventLoopLagMs: buildEventLoopLagReport(current.timerLags),
+      longTasks: buildLongTasksReport(current.longTasks),
+      canvasCalls: buildCanvasCallsReport(
+          current.canvasOriginals, current.canvasCounts, activeSeconds),
+      memory: buildMemoryReport(current.memoryStart),
     };
   }
 
