@@ -3,6 +3,7 @@
 !/scripts/
 !/test/
 !/.gitignore
+!/AGENTS.md
 !/eslint.config.mjs
 !/index.js
 !/package-lock.json
