@@ -1,0 +1,683 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Canvas 2D synthetic benchmark harness</title>
+<style>
+  html, body { margin: 0; padding: 0; background: #0a0e14; color: #e6edf3;
+    font: 13px/1.4 system-ui, sans-serif; }
+  #benchHost { position: fixed; inset: 0; z-index: 0; }
+  #benchHost canvas { display: block; width: 100vw; height: 100vh; }
+  #panel { position: fixed; top: 8px; left: 8px; z-index: 2;
+    width: min(700px, calc(100vw - 16px)); max-height: calc(100vh - 16px);
+    overflow: auto; padding: 10px; background: rgba(10, 14, 20, 0.92);
+    border: 1px solid #30363d; border-radius: 6px; }
+  #panel h1 { margin: 0 0 6px; font-size: 15px; }
+  #panel p { margin: 4px 0; }
+  #controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+    margin: 8px 0; }
+  button, input[type="range"] { font: inherit; }
+  button { padding: 4px 10px; cursor: pointer; }
+  button:disabled { cursor: wait; opacity: 0.5; }
+  #status { min-height: 1.4em; color: #8b949e; }
+  table { border-collapse: collapse; width: 100%; margin: 8px 0;
+    font-variant-numeric: tabular-nums; }
+  th, td { border-bottom: 1px solid #21262d; padding: 2px 4px;
+    text-align: right; white-space: nowrap; }
+  th:first-child, td:first-child { text-align: left; }
+  #jsonOut { display: none; max-height: 220px; overflow: auto; padding: 6px;
+    background: #010409; border: 1px solid #30363d; white-space: pre-wrap;
+    word-break: break-all; }
+</style>
+</head>
+<body>
+<div id="benchHost"></div>
+<div id="panel">
+  <h1>Canvas 2D synthetic benchmark harness</h1>
+  <p id="testInfo"></p>
+  <p>Runs the same deterministic polygon/circle/line/rect workload against
+     each variant defined in <code>VARIANTS</code> at the top of the script.
+     This run keeps geometry identical and caps the number of polygon strokes
+     per frame to find the command-count threshold.</p>
+  <p>Each pass also reports time spent per draw section (background,
+     polygons, circles, lines, rects, sprites, groups). Polygon radii and line
+     lengths are skewed small (60/30/10) to match a busy-game mix. To add a
+     test, edit <code>VARIANTS</code>:
+     <code>{name, createContext(canvas), setup?(canvas, ctx), options?}</code>.</p>
+  <p>Open in LibreWolf at the same zoom and hardware acceleration as the game.
+     Keep this tab visible while running.</p>
+  <div id="controls">
+    <label>Workload:
+      <input id="scale" type="range" min="0.5" max="2" step="0.25" value="2">
+      <span id="scaleValue">2.00x</span>
+    </label>
+    <button id="runButton">Run benchmark</button>
+    <button id="copyButton" disabled>Copy JSON</button>
+  </div>
+  <div id="status">Idle.</div>
+  <div id="results"></div>
+  <pre id="jsonOut"></pre>
+</div>
+<script>
+'use strict';
+
+(() => {
+  // Bump TEST_VERSION whenever VARIANTS, workload, or measurement changes.
+  const HARNESS_VERSION = '1.3.0';
+  const TEST_ID = 'stroke-count-cliff';
+  const TEST_VERSION = '2';
+
+  const CONFIG = {
+    framesPerPass: 180,
+    warmupFrames: 30,
+    rounds: 3,
+  };
+
+  document.getElementById('testInfo').textContent =
+    'test: ' + TEST_ID + ' v' + TEST_VERSION +
+    ' | harness: ' + HARNESS_VERSION;
+
+  // Define the variants to compare here. Each variant gets a fresh canvas.
+  // `createContext(canvas)` must return a CanvasRenderingContext2D.
+  // `setup(canvas, ctx)` is optional and runs once before warmup.
+  // `options` is passed to drawFrame for workload modifiers.
+  const VARIANTS = [
+    {
+      name: 'control',
+      createContext(canvas) {
+        return canvas.getContext('2d');
+      },
+    },
+    {
+      name: 'poly-strokes<=800',
+      createContext(canvas) {
+        return canvas.getContext('2d');
+      },
+      options: {maxPolygonStrokes: 800},
+    },
+    {
+      name: 'poly-strokes<=760',
+      createContext(canvas) {
+        return canvas.getContext('2d');
+      },
+      options: {maxPolygonStrokes: 760},
+    },
+    {
+      name: 'poly-strokes<=720',
+      createContext(canvas) {
+        return canvas.getContext('2d');
+      },
+      options: {maxPolygonStrokes: 720},
+    },
+    {
+      name: 'poly-strokes<=680',
+      createContext(canvas) {
+        return canvas.getContext('2d');
+      },
+      options: {maxPolygonStrokes: 680},
+    },
+    {
+      name: 'poly-strokes<=640',
+      createContext(canvas) {
+        return canvas.getContext('2d');
+      },
+      options: {maxPolygonStrokes: 640},
+    },
+  ];
+
+  const WIDTH = Math.max(320, Math.round(window.innerWidth * (window.devicePixelRatio || 1)));
+  const HEIGHT = Math.max(240, Math.round(window.innerHeight * (window.devicePixelRatio || 1)));
+
+  const BASE_COUNTS = {
+    polygons: 420,
+    circles: 150,
+    lines: 80,
+    rects: 360,
+    sprites: 60,
+    groups: 30,
+  };
+
+  const FILL_COLORS = [
+    '#e6194b', '#3cb44b', '#ffe119', '#4363d8', '#f58231',
+    '#911eb4', '#46f0f0', '#f032e6', '#bcf60c', '#fabebe',
+    '#008080', '#e6beff', '#9a6324', '#fffac8', '#800000',
+    '#aaffc3', '#808000', '#ffd8b1', '#000075', '#808080',
+  ];
+  const STROKE_COLORS = [
+    '#5c0a14', '#123d17', '#661e1e', '#8b1a1a', '#b33c00',
+    '#1a1a4d', '#2b2b2b', '#000000', '#4d004d', '#666666',
+  ];
+
+  function makeRng(seed) {
+    let state = seed >>> 0;
+    return function() {
+      state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+      return state / 4294967296;
+    };
+  }
+
+  function pick(rng, values) {
+    return values[Math.floor(rng() * values.length)];
+  }
+
+  function between(rng, min, max) {
+    return min + rng() * (max - min);
+  }
+
+  function mod(value, size) {
+    const result = value % size;
+    return result < 0 ? result + size : result;
+  }
+
+  function percentile(sorted, p) {
+    if (sorted.length === 0) return 0;
+    const index = Math.min(
+        sorted.length - 1,
+        Math.max(0, Math.ceil((p / 100) * sorted.length) - 1));
+    return sorted[index];
+  }
+
+  const host = document.getElementById('benchHost');
+  const rng = makeRng(0xC0FFEE);
+  const SIDES = [4, 4, 4, 4, 4, 4, 6, 6, 12, 8, 20, 5, 3, 7, 9, 11];
+  const shapes = {
+    polygons: [],
+    circles: [],
+    lines: [],
+    rects: [],
+    sprites: [],
+    groups: [],
+  };
+
+  for (let i = 0; i < BASE_COUNTS.polygons * 2; i++) {
+    const roll = rng();
+    const radius = roll < 0.6 ?
+      between(rng, 3, 12) :
+      roll < 0.9 ? between(rng, 12, 30) : between(rng, 30, 85);
+    shapes.polygons.push({
+      sides: pick(rng, SIDES),
+      radius,
+      x: between(rng, 0, WIDTH),
+      y: between(rng, 0, HEIGHT),
+      vx: between(rng, -1.5, 1.5),
+      vy: between(rng, -1.5, 1.5),
+      angle: between(rng, 0, Math.PI * 2),
+      spin: between(rng, -0.03, 0.03),
+      fill: pick(rng, FILL_COLORS),
+      stroke: pick(rng, STROKE_COLORS),
+      lineWidth: Math.max(0.5, radius * between(rng, 0.04, 0.12)),
+    });
+  }
+
+  for (let i = 0; i < BASE_COUNTS.circles * 2; i++) {
+    const roll = rng();
+    const radius = roll < 0.7 ?
+      between(rng, 1, 5) :
+      roll < 0.95 ? between(rng, 5, 15) : between(rng, 15, 85);
+    shapes.circles.push({
+      radius,
+      x: between(rng, 0, WIDTH),
+      y: between(rng, 0, HEIGHT),
+      vx: between(rng, -2.5, 2.5),
+      vy: between(rng, -2.5, 2.5),
+      fill: pick(rng, FILL_COLORS),
+      stroke: rng() < 0.1 ? pick(rng, STROKE_COLORS) : null,
+      lineWidth: Math.max(0.5, radius * between(rng, 0.04, 0.12)),
+    });
+  }
+
+  for (let i = 0; i < BASE_COUNTS.lines * 2; i++) {
+    const roll = rng();
+    const length = roll < 0.6 ?
+      between(rng, 4, 16) :
+      roll < 0.9 ? between(rng, 16, 40) : between(rng, 40, 90);
+    shapes.lines.push({
+      x: between(rng, 0, WIDTH),
+      y: between(rng, 0, HEIGHT),
+      vx: between(rng, -2, 2),
+      vy: between(rng, -2, 2),
+      length,
+      angle: between(rng, 0, Math.PI * 2),
+      spin: between(rng, -0.04, 0.04),
+      stroke: pick(rng, STROKE_COLORS),
+      lineWidth: Math.max(0.5, length * between(rng, 0.02, 0.08)),
+    });
+  }
+
+  for (let i = 0; i < BASE_COUNTS.rects * 2; i++) {
+    shapes.rects.push({
+      x: between(rng, 0, WIDTH),
+      y: between(rng, 0, HEIGHT),
+      w: between(rng, 4, 120),
+      h: between(rng, 1, 14),
+      fill: pick(rng, FILL_COLORS),
+    });
+  }
+
+  for (let i = 0; i < BASE_COUNTS.sprites * 2; i++) {
+    shapes.sprites.push({
+      x: between(rng, 0, WIDTH),
+      y: between(rng, 0, HEIGHT),
+      size: between(rng, 8, 48),
+    });
+  }
+
+  for (let i = 0; i < BASE_COUNTS.groups * 2; i++) {
+    shapes.groups.push({
+      x: between(rng, 0, WIDTH),
+      y: between(rng, 0, HEIGHT),
+      radius: between(rng, 10, 80),
+      angle: between(rng, 0, Math.PI * 2),
+      fill: pick(rng, FILL_COLORS),
+    });
+  }
+
+  const spriteCanvas = document.createElement('canvas');
+  spriteCanvas.width = 64;
+  spriteCanvas.height = 64;
+  const spriteCtx = spriteCanvas.getContext('2d');
+  spriteCtx.fillStyle = '#ffffff';
+  spriteCtx.beginPath();
+  spriteCtx.arc(32, 32, 30, 0, Math.PI * 2);
+  spriteCtx.fill();
+
+  let currentScale = 1;
+  let currentDrawOptions = {};
+  let currentSectionTotals = null;
+  let currentMeasuring = false;
+
+  function markSection(name, startedAt) {
+    if (!currentMeasuring) return 0;
+    const now = performance.now();
+    currentSectionTotals[name] =
+      (currentSectionTotals[name] || 0) + (now - startedAt);
+    return now;
+  }
+
+  function drawFrame(ctx, frame) {
+    const t = frame;
+    const maxPolygonStrokes =
+      typeof currentDrawOptions.maxPolygonStrokes === 'number' ?
+        currentDrawOptions.maxPolygonStrokes : Infinity;
+    let sectionMark = currentMeasuring ? performance.now() : 0;
+
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalAlpha = 1;
+    ctx.lineCap = 'butt';
+    ctx.lineJoin = 'miter';
+    ctx.clearRect(0, 0, WIDTH, HEIGHT);
+    ctx.fillStyle = '#0a0e14';
+    ctx.fillRect(0, 0, WIDTH, HEIGHT);
+    sectionMark = markSection('background', sectionMark);
+
+    const polygonCount = Math.round(BASE_COUNTS.polygons * currentScale);
+    for (let i = 0; i < polygonCount; i++) {
+      const shape = shapes.polygons[i];
+      const x = mod(shape.x + shape.vx * t, WIDTH);
+      const y = mod(shape.y + shape.vy * t, HEIGHT);
+      const start = shape.angle + shape.spin * t;
+      const step = (Math.PI * 2) / shape.sides;
+      ctx.beginPath();
+      ctx.moveTo(
+          x + Math.cos(start) * shape.radius,
+          y + Math.sin(start) * shape.radius);
+      for (let k = 1; k < shape.sides; k++) {
+        const angle = start + step * k;
+        ctx.lineTo(
+            x + Math.cos(angle) * shape.radius,
+            y + Math.sin(angle) * shape.radius);
+      }
+      ctx.closePath();
+      ctx.fillStyle = shape.fill;
+      ctx.fill();
+      if (i < maxPolygonStrokes) {
+        ctx.strokeStyle = shape.stroke;
+        ctx.lineWidth = shape.lineWidth;
+        ctx.stroke();
+      }
+    }
+    sectionMark = markSection('polygons', sectionMark);
+
+    const circleCount = Math.round(BASE_COUNTS.circles * currentScale);
+    for (let i = 0; i < circleCount; i++) {
+      const shape = shapes.circles[i];
+      const x = mod(shape.x + shape.vx * t, WIDTH);
+      const y = mod(shape.y + shape.vy * t, HEIGHT);
+      ctx.beginPath();
+      ctx.arc(x, y, shape.radius, 0, Math.PI * 2);
+      ctx.fillStyle = shape.fill;
+      ctx.fill();
+      if (shape.stroke) {
+        ctx.strokeStyle = shape.stroke;
+        ctx.lineWidth = shape.lineWidth;
+        ctx.stroke();
+      }
+    }
+    sectionMark = markSection('circles', sectionMark);
+
+    const lineCount = Math.round(BASE_COUNTS.lines * currentScale);
+    for (let i = 0; i < lineCount; i++) {
+      const shape = shapes.lines[i];
+      const x = mod(shape.x + shape.vx * t, WIDTH);
+      const y = mod(shape.y + shape.vy * t, HEIGHT);
+      const angle = shape.angle + shape.spin * t;
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.lineTo(
+          x + Math.cos(angle) * shape.length,
+          y + Math.sin(angle) * shape.length);
+      ctx.strokeStyle = shape.stroke;
+      ctx.lineWidth = shape.lineWidth;
+      ctx.stroke();
+    }
+    sectionMark = markSection('lines', sectionMark);
+
+    const rectCount = Math.round(BASE_COUNTS.rects * currentScale);
+    for (let i = 0; i < rectCount; i++) {
+      const shape = shapes.rects[i];
+      const x = mod(shape.x + 0.8 * t, WIDTH);
+      const y = mod(shape.y + 0.3 * t, HEIGHT);
+      ctx.fillStyle = shape.fill;
+      ctx.fillRect(x, y, shape.w, shape.h);
+    }
+    sectionMark = markSection('rects', sectionMark);
+
+    const spriteCount = Math.round(BASE_COUNTS.sprites * currentScale);
+    for (let i = 0; i < spriteCount; i++) {
+      const shape = shapes.sprites[i];
+      const x = mod(shape.x + 1.2 * t, WIDTH);
+      const y = mod(shape.y + 0.7 * t, HEIGHT);
+      ctx.drawImage(spriteCanvas, x, y, shape.size, shape.size);
+    }
+    sectionMark = markSection('sprites', sectionMark);
+
+    const groupCount = Math.round(BASE_COUNTS.groups * currentScale);
+    for (let i = 0; i < groupCount; i++) {
+      const shape = shapes.groups[i];
+      const x = mod(shape.x + 0.6 * t, WIDTH);
+      const y = mod(shape.y + 0.4 * t, HEIGHT);
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(shape.angle);
+      ctx.beginPath();
+      ctx.arc(0, 0, shape.radius, 0, Math.PI * 2);
+      ctx.fillStyle = shape.fill;
+      ctx.fill();
+      ctx.restore();
+    }
+    sectionMark = markSection('groups', sectionMark);
+  }
+
+  function summarize(intervals, callbackTimes, totalMs) {
+    const sortedIntervals = intervals.slice().sort((a, b) => a - b);
+    const sortedCallbacks = callbackTimes.slice().sort((a, b) => a - b);
+    const count = sortedIntervals.length;
+    const totalIntervalMs = sortedIntervals.reduce((sum, value) => sum + value, 0);
+    const countAtLeast = (threshold) =>
+      sortedIntervals.filter((value) => value >= threshold).length;
+    const activeMinutes = totalMs / 60000;
+    return {
+      frames: count,
+      activeMs: Math.round(totalMs),
+      activeFps: totalMs > 0 ? Math.round((count / (totalMs / 1000)) * 100) / 100 : 0,
+      meanMs: count > 0 ? Math.round((totalIntervalMs / count) * 100) / 100 : 0,
+      p50Ms: Math.round(percentile(sortedIntervals, 50) * 100) / 100,
+      p90Ms: Math.round(percentile(sortedIntervals, 90) * 100) / 100,
+      p95Ms: Math.round(percentile(sortedIntervals, 95) * 100) / 100,
+      p99Ms: Math.round(percentile(sortedIntervals, 99) * 100) / 100,
+      maxMs: sortedIntervals.length ?
+        Math.round(sortedIntervals[sortedIntervals.length - 1] * 100) / 100 : 0,
+      callbackMeanMs: sortedCallbacks.length ?
+        Math.round((sortedCallbacks.reduce((sum, value) => sum + value, 0) /
+          sortedCallbacks.length) * 100) / 100 : 0,
+      callbackP95Ms: Math.round(percentile(sortedCallbacks, 95) * 100) / 100,
+      over50: countAtLeast(50),
+      over50PerMinute: activeMinutes > 0 ?
+        Math.round((countAtLeast(50) / activeMinutes) * 100) / 100 : 0,
+      over100: countAtLeast(100),
+      stalls: countAtLeast(250),
+    };
+  }
+
+  function nextFrame() {
+    return new Promise((resolve) => requestAnimationFrame(resolve));
+  }
+
+  async function runPass(variant, scale) {
+    currentScale = scale;
+    currentDrawOptions = variant.options || {};
+    const canvas = document.createElement('canvas');
+    canvas.width = WIDTH;
+    canvas.height = HEIGHT;
+    host.replaceChildren(canvas);
+
+    const ctx = variant.createContext(canvas);
+    if (!ctx) throw new Error('Variant ' + variant.name + ' returned no context');
+    if (typeof variant.setup === 'function') {
+      variant.setup(canvas, ctx);
+    }
+    const attributes = typeof ctx.getContextAttributes === 'function' ?
+      ctx.getContextAttributes() : null;
+
+    const totalFrames = CONFIG.warmupFrames + CONFIG.framesPerPass;
+    const intervals = [];
+    const callbackTimes = [];
+    let frameIndex = 0;
+    let previousStart = null;
+    let measuredStart = 0;
+    currentSectionTotals = {};
+    currentMeasuring = false;
+
+    await nextFrame();
+
+    return new Promise((resolve, reject) => {
+      function step() {
+        if (document.hidden) {
+          currentMeasuring = false;
+          reject(new Error('Tab became hidden; keep it visible and run again.'));
+          return;
+        }
+        const start = performance.now();
+        const measuring = frameIndex >= CONFIG.warmupFrames;
+        if (measuring) {
+          if (previousStart !== null) intervals.push(start - previousStart);
+          if (measuredStart === 0) measuredStart = start;
+        }
+        currentMeasuring = measuring;
+        try {
+          drawFrame(ctx, Math.max(0, frameIndex - CONFIG.warmupFrames));
+        } catch (error) {
+          currentMeasuring = false;
+          reject(error);
+          return;
+        }
+        currentMeasuring = false;
+        const end = performance.now();
+        if (measuring) callbackTimes.push(end - start);
+        previousStart = start;
+        frameIndex++;
+        if (frameIndex >= totalFrames) {
+          const totalMs = performance.now() - measuredStart;
+          const sections = {};
+          for (const name of Object.keys(currentSectionTotals)) {
+            sections[name] = Math.round(
+                (currentSectionTotals[name] / CONFIG.framesPerPass) * 100) / 100;
+          }
+          resolve({
+            variant: variant.name,
+            options: variant.options || null,
+            contextAttributes: attributes,
+            ...summarize(intervals, callbackTimes, totalMs),
+            sections,
+          });
+          return;
+        }
+        requestAnimationFrame(step);
+      }
+      requestAnimationFrame(step);
+    });
+  }
+
+  function median(values) {
+    if (values.length === 0) return 0;
+    const sorted = values.slice().sort((a, b) => a - b);
+    const middle = Math.floor(sorted.length / 2);
+    if (sorted.length % 2 === 1) return sorted[middle];
+    return (sorted[middle - 1] + sorted[middle]) / 2;
+  }
+
+  function aggregate(passes) {
+    if (passes.length === 0) return null;
+    const keys = [
+      'activeFps', 'meanMs', 'p50Ms', 'p90Ms', 'p95Ms', 'p99Ms', 'maxMs',
+      'callbackMeanMs', 'callbackP95Ms', 'over50PerMinute', 'stalls',
+    ];
+    const result = {passes: passes.length};
+    for (const key of keys) {
+      result[key] = Math.round(
+          median(passes.map((pass) => pass[key])) * 100) / 100;
+    }
+    const sectionNames = Object.keys(passes[0].sections || {});
+    if (sectionNames.length > 0) {
+      result.sections = {};
+      for (const name of sectionNames) {
+        result.sections[name] = Math.round(
+            median(passes.map((pass) => pass.sections[name] || 0)) * 100) / 100;
+      }
+    }
+    return result;
+  }
+
+  function renderResults(report) {
+    let html = '<table><thead><tr>' +
+      '<th>pass</th><th>FPS</th><th>mean</th><th>p50</th><th>p95</th>' +
+      '<th>p99</th><th>max</th><th>cb mean</th><th>&gt;=50/min</th>' +
+      '<th>stalls</th></tr></thead><tbody>';
+    for (const row of report.passes) {
+      html += '<tr><td>' + row.variant + ' #' + row.round + '</td>' +
+        '<td>' + row.activeFps + '</td>' +
+        '<td>' + row.meanMs + '</td>' +
+        '<td>' + row.p50Ms + '</td>' +
+        '<td>' + row.p95Ms + '</td>' +
+        '<td>' + row.p99Ms + '</td>' +
+        '<td>' + row.maxMs + '</td>' +
+        '<td>' + row.callbackMeanMs + '</td>' +
+        '<td>' + row.over50PerMinute + '</td>' +
+        '<td>' + row.stalls + '</td></tr>';
+    }
+    html += '</tbody></table>';
+    for (const variant of VARIANTS) {
+      const summary = report.summary[variant.name];
+      if (!summary) continue;
+      html += '<p><b>' + variant.name + ' median</b>: ' +
+        summary.activeFps + ' fps, mean ' + summary.meanMs + ' ms, p50 ' +
+        summary.p50Ms + ' ms, p95 ' + summary.p95Ms + ' ms, p99 ' +
+        summary.p99Ms + ' ms, max ' + summary.maxMs + ' ms, callback ' +
+        summary.callbackMeanMs + ' ms, stalls ' + summary.stalls;
+      if (summary.sections) {
+        const parts = [];
+        for (const name of Object.keys(summary.sections)) {
+          parts.push(name + ' ' + summary.sections[name] + ' ms');
+        }
+        html += '<br>sections/frame: ' + parts.join(', ');
+      }
+      html += '</p>';
+    }
+    document.getElementById('results').innerHTML = html;
+  }
+
+  let running = false;
+
+  async function runBenchmark() {
+    if (running) return;
+    running = true;
+    const runButton = document.getElementById('runButton');
+    const copyButton = document.getElementById('copyButton');
+    const status = document.getElementById('status');
+    const results = document.getElementById('results');
+    const jsonOut = document.getElementById('jsonOut');
+    runButton.disabled = true;
+    copyButton.disabled = true;
+    results.innerHTML = '';
+    jsonOut.style.display = 'none';
+
+    const scale = parseFloat(document.getElementById('scale').value);
+    const passList = [];
+    const summaryPasses = {};
+    for (const variant of VARIANTS) summaryPasses[variant.name] = [];
+
+    try {
+      for (let round = 1; round <= CONFIG.rounds; round++) {
+        const order = round % 2 === 1 ? VARIANTS : VARIANTS.slice().reverse();
+        for (const variant of order) {
+          status.textContent =
+            'Round ' + round + '/' + CONFIG.rounds + ': ' + variant.name + '...';
+          await nextFrame();
+          const result = await runPass(variant, scale);
+          result.round = round;
+          passList.push(result);
+          summaryPasses[variant.name].push(result);
+        }
+      }
+
+      const summary = {};
+      for (const variant of VARIANTS) {
+        summary[variant.name] = aggregate(summaryPasses[variant.name]);
+      }
+      const report = {
+        benchmark: 'canvas-2d-synthetic-harness',
+        version: HARNESS_VERSION,
+        test: {id: TEST_ID, version: TEST_VERSION},
+        variants: VARIANTS.map((variant) => ({
+          name: variant.name,
+          options: variant.options || null,
+        })),
+        date: new Date().toISOString(),
+        viewport: {
+          cssWidth: window.innerWidth,
+          cssHeight: window.innerHeight,
+          devicePixelRatio: window.devicePixelRatio || 1,
+          canvasWidth: WIDTH,
+          canvasHeight: HEIGHT,
+        },
+        scale,
+        framesPerPass: CONFIG.framesPerPass,
+        rounds: CONFIG.rounds,
+        aggregation: 'median-of-passes',
+        passes: passList,
+        summary,
+      };
+      window.__canvasBenchmarkReport = JSON.stringify(report);
+      renderResults(report);
+      status.textContent = 'Done.';
+      copyButton.disabled = false;
+      jsonOut.textContent = JSON.stringify(report, null, 2);
+      jsonOut.style.display = 'block';
+      console.log(JSON.stringify(report));
+    } catch (error) {
+      status.textContent = 'Error: ' + error.message;
+      console.error(error);
+    } finally {
+      running = false;
+      runButton.disabled = false;
+    }
+  }
+
+  document.getElementById('runButton').addEventListener('click', runBenchmark);
+  document.getElementById('scale').addEventListener('input', (event) => {
+    document.getElementById('scaleValue').textContent =
+      parseFloat(event.target.value).toFixed(2) + 'x';
+  });
+  document.getElementById('copyButton').addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(window.__canvasBenchmarkReport || '');
+      document.getElementById('status').textContent = 'JSON copied to clipboard.';
+    } catch (error) {
+      document.getElementById('status').textContent =
+        'Clipboard failed; copy the JSON from the box below.';
+    }
+  });
+})();
+</script>
+</body>
+</html>
