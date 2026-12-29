@@ -7,74 +7,556 @@ const OPTIMIZER_SOURCE = readFileSync(
     new URL('../index.js', import.meta.url), 'utf8');
 
 function createEnvironment() {
-  class MockHTMLCanvasElement {
+  class MockContext2D {
     constructor() {
-      this.context = {kind: 'mock-context'};
-      this.lastCall = null;
-      this.lastThis = null;
+      this.canvas = {width: 300, height: 150};
+      this.lineWidth = 1;
+      this.lineJoin = 'miter';
+      this.miterLimit = 10;
+      this.shadowBlur = 0;
+      this.shadowOffsetX = 0;
+      this.shadowOffsetY = 0;
+      this.filter = 'none';
+      this.__calls = {
+        beginPath: 0,
+        moveTo: 0,
+        lineTo: 0,
+        closePath: 0,
+        stroke: 0,
+        fill: 0,
+        reset: 0,
+      };
+      this.__strokeArgs = null;
+      this.__fillArgs = null;
+      this.__geometryCalls = Object.create(null);
+      this.__geometryArgs = Object.create(null);
+      this.__transform = {a: 1, b: 0, c: 0, d: 1, e: 0, f: 0};
     }
 
-    getContext(...args) {
-      this.lastCall = args;
-      this.lastThis = this;
-      return this.context;
+    __recordGeometry(name, args) {
+      this.__geometryCalls[name] = (this.__geometryCalls[name] || 0) + 1;
+      this.__geometryArgs[name] = args;
+    }
+
+    beginPath() {
+      this.__calls.beginPath++;
+    }
+    moveTo() {
+      this.__calls.moveTo++;
+    }
+    lineTo() {
+      this.__calls.lineTo++;
+    }
+    closePath() {
+      this.__calls.closePath++;
+    }
+    fill(...args) {
+      this.__calls.fill++;
+      this.__fillArgs = args;
+    }
+    stroke(...args) {
+      this.__calls.stroke++;
+      this.__strokeArgs = args;
+    }
+    reset() {
+      this.__calls.reset++;
+    }
+    arc(...args) {
+      this.__recordGeometry('arc', args);
+    }
+    ellipse(...args) {
+      this.__recordGeometry('ellipse', args);
+    }
+    rect(...args) {
+      this.__recordGeometry('rect', args);
+    }
+    roundRect(...args) {
+      this.__recordGeometry('roundRect', args);
+    }
+    arcTo(...args) {
+      this.__recordGeometry('arcTo', args);
+    }
+    quadraticCurveTo(...args) {
+      this.__recordGeometry('quadraticCurveTo', args);
+    }
+    bezierCurveTo(...args) {
+      this.__recordGeometry('bezierCurveTo', args);
+    }
+    getTransform() {
+      return this.__transform;
     }
   }
 
   vm.runInNewContext(OPTIMIZER_SOURCE, {
-    HTMLCanvasElement: MockHTMLCanvasElement,
+    CanvasRenderingContext2D: MockContext2D,
   }, {filename: 'arras.io-canvas-optimizer.js'});
 
   return {
-    createCanvas: () => new MockHTMLCanvasElement(),
+    createContext: () => new MockContext2D(),
   };
 }
 
-test('2D context requests enable desynchronized without forcing alpha', () => {
-  const {createCanvas} = createEnvironment();
-  const canvas = createCanvas();
+function tracePolygon(ctx, points, close = true) {
+  ctx.beginPath();
+  ctx.moveTo(points[0][0], points[0][1]);
+  for (let i = 1; i < points.length; i++) {
+    ctx.lineTo(points[i][0], points[i][1]);
+  }
+  if (close) {
+    ctx.closePath();
+  }
+}
 
-  const context = canvas.getContext('2d');
+test('visible small closed polygon keeps fill and stroke', () => {
+  const ctx = createEnvironment().createContext();
 
-  assert.equal(context, canvas.context);
-  assert.equal(canvas.lastThis, canvas);
-  assert.equal(canvas.lastCall[0], '2d');
-  assert.deepEqual({...canvas.lastCall[1]}, {desynchronized: true});
+  tracePolygon(ctx, [[0, 0], [10, 0], [10, 10], [0, 10]]);
+  ctx.fill();
+  ctx.stroke();
+
+  assert.equal(ctx.__calls.fill, 1);
+  assert.equal(ctx.__calls.stroke, 1);
+  assert.equal(ctx.__calls.beginPath, 1);
+  assert.equal(ctx.__calls.moveTo, 1);
+  assert.equal(ctx.__calls.lineTo, 3);
+  assert.equal(ctx.__calls.closePath, 1);
 });
 
-test('existing 2D context options are preserved and the input is not mutated', () => {
-  const {createCanvas} = createEnvironment();
-  const canvas = createCanvas();
-  const attributes = {
-    alpha: true,
-    willReadFrequently: true,
-    desynchronized: false,
-  };
+const OFFSCREEN_CASES = [
+  ['right', [[400, 0], [450, 0], [450, 30], [400, 30]]],
+  ['left', [[-50, 0], [-10, 0], [-10, 30], [-50, 30]]],
+  ['bottom', [[0, 200], [50, 200], [50, 230], [0, 230]]],
+  ['top', [[0, -50], [50, -50], [50, -10], [0, -10]]],
+];
 
-  canvas.getContext('2d', attributes);
+for (const [side, points] of OFFSCREEN_CASES) {
+  test(`offscreen ${side} polygon skips both fill and stroke`, () => {
+    const ctx = createEnvironment().createContext();
 
-  assert.deepEqual({...canvas.lastCall[1]}, {
-    alpha: true,
-    willReadFrequently: true,
-    desynchronized: true,
+    tracePolygon(ctx, points);
+    ctx.fill();
+    ctx.stroke();
+
+    assert.equal(ctx.__calls.fill, 0);
+    assert.equal(ctx.__calls.stroke, 0);
   });
-  assert.deepEqual(attributes, {
-    alpha: true,
-    willReadFrequently: true,
-    desynchronized: false,
-  });
+}
+
+test('offscreen culling uses the current transform', () => {
+  const ctx = createEnvironment().createContext();
+  ctx.__transform = {a: 1, b: 0, c: 0, d: 1, e: 400, f: 0};
+
+  tracePolygon(ctx, [[0, 0], [30, 0], [30, 25], [0, 25]]);
+  ctx.fill();
+  ctx.stroke();
+
+  assert.equal(ctx.__calls.fill, 0);
+  assert.equal(ctx.__calls.stroke, 0);
 });
 
-test('non-2D context requests pass through unchanged', () => {
-  const {createCanvas} = createEnvironment();
-  const canvas = createCanvas();
-  const attributes = {antialias: true};
+test('partially visible polygon still fills and strokes', () => {
+  const ctx = createEnvironment().createContext();
 
-  const context = canvas.getContext('webgl', attributes);
+  tracePolygon(ctx, [[-10, 0], [30, 0], [30, 30], [-10, 30]]);
+  ctx.fill();
+  ctx.stroke();
 
-  assert.equal(context, canvas.context);
-  assert.equal(canvas.lastThis, canvas);
-  assert.equal(canvas.lastCall.length, 2);
-  assert.equal(canvas.lastCall[0], 'webgl');
-  assert.equal(canvas.lastCall[1], attributes);
+  assert.equal(ctx.__calls.fill, 1);
+  assert.equal(ctx.__calls.stroke, 1);
+});
+
+test('offscreen open polyline skips fill and stroke', () => {
+  const ctx = createEnvironment().createContext();
+
+  tracePolygon(ctx, [[400, 0], [405, 0], [405, 5]], false);
+  ctx.fill();
+  ctx.stroke();
+
+  assert.equal(ctx.__calls.fill, 0);
+  assert.equal(ctx.__calls.stroke, 0);
+});
+
+test('visible open polyline keeps stroke', () => {
+  const ctx = createEnvironment().createContext();
+
+  tracePolygon(ctx, [[0, 0], [5, 0], [5, 5]], false);
+  ctx.stroke();
+
+  assert.equal(ctx.__calls.stroke, 1);
+});
+
+test('offscreen rect skips fill and stroke', () => {
+  const ctx = createEnvironment().createContext();
+
+  ctx.beginPath();
+  ctx.rect(400, 0, 20, 20);
+  ctx.fill();
+  ctx.stroke();
+
+  assert.equal(ctx.__calls.fill, 0);
+  assert.equal(ctx.__calls.stroke, 0);
+});
+
+test('rect bounds respect negative width and height', () => {
+  const ctx = createEnvironment().createContext();
+
+  ctx.beginPath();
+  ctx.rect(350, 160, -100, -100);
+  ctx.fill();
+  ctx.stroke();
+
+  assert.equal(ctx.__calls.fill, 1);
+  assert.equal(ctx.__calls.stroke, 1);
+
+  const offscreen = createEnvironment().createContext();
+  offscreen.beginPath();
+  offscreen.rect(10, -50, 10, -100);
+  offscreen.fill();
+  offscreen.stroke();
+
+  assert.equal(offscreen.__calls.fill, 0);
+  assert.equal(offscreen.__calls.stroke, 0);
+});
+
+test('offscreen roundRect skips fill and stroke', () => {
+  const ctx = createEnvironment().createContext();
+
+  ctx.beginPath();
+  ctx.roundRect(400, 0, 20, 20, 4);
+  ctx.fill();
+  ctx.stroke();
+
+  assert.equal(ctx.__calls.fill, 0);
+  assert.equal(ctx.__calls.stroke, 0);
+});
+
+test('offscreen arc skips fill and stroke', () => {
+  const ctx = createEnvironment().createContext();
+
+  ctx.beginPath();
+  ctx.arc(400, 0, 10, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  assert.equal(ctx.__calls.fill, 0);
+  assert.equal(ctx.__calls.stroke, 0);
+});
+
+test('arc bounds include radius around an offscreen center', () => {
+  const ctx = createEnvironment().createContext();
+
+  ctx.beginPath();
+  ctx.arc(350, 50, 100, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  assert.equal(ctx.__calls.fill, 1);
+  assert.equal(ctx.__calls.stroke, 1);
+});
+
+test('offscreen ellipse skips fill and stroke', () => {
+  const ctx = createEnvironment().createContext();
+
+  ctx.beginPath();
+  ctx.ellipse(400, 0, 10, 5, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  assert.equal(ctx.__calls.fill, 0);
+  assert.equal(ctx.__calls.stroke, 0);
+});
+
+test('ellipse bounds use the larger radius even when rotated', () => {
+  const ctx = createEnvironment().createContext();
+
+  ctx.beginPath();
+  ctx.ellipse(360, 50, 50, 200, Math.PI / 4, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  assert.equal(ctx.__calls.fill, 1);
+  assert.equal(ctx.__calls.stroke, 1);
+});
+
+test('offscreen quadratic curve skips fill and stroke', () => {
+  const ctx = createEnvironment().createContext();
+
+  ctx.beginPath();
+  ctx.moveTo(400, 0);
+  ctx.quadraticCurveTo(410, 5, 420, 0);
+  ctx.fill();
+  ctx.stroke();
+
+  assert.equal(ctx.__calls.fill, 0);
+  assert.equal(ctx.__calls.stroke, 0);
+});
+
+test('quadratic curve keeps native draw when a control point is visible', () => {
+  const ctx = createEnvironment().createContext();
+
+  ctx.beginPath();
+  ctx.moveTo(400, 0);
+  ctx.quadraticCurveTo(100, 50, 400, 10);
+  ctx.stroke();
+
+  assert.equal(ctx.__calls.stroke, 1);
+});
+
+test('offscreen bezier curve skips fill and stroke', () => {
+  const ctx = createEnvironment().createContext();
+
+  ctx.beginPath();
+  ctx.moveTo(400, 0);
+  ctx.bezierCurveTo(410, 10, 420, 10, 430, 0);
+  ctx.fill();
+  ctx.stroke();
+
+  assert.equal(ctx.__calls.fill, 0);
+  assert.equal(ctx.__calls.stroke, 0);
+});
+
+test('bezier curve keeps native draw when a control point is visible', () => {
+  const ctx = createEnvironment().createContext();
+
+  ctx.beginPath();
+  ctx.moveTo(400, 0);
+  ctx.bezierCurveTo(410, 10, 100, 50, 430, 0);
+  ctx.stroke();
+
+  assert.equal(ctx.__calls.stroke, 1);
+});
+
+test('lineTo without a current point keeps native draw', () => {
+  const ctx = createEnvironment().createContext();
+
+  ctx.beginPath();
+  ctx.lineTo(100, 50);
+  ctx.moveTo(400, 0);
+  ctx.lineTo(410, 0);
+  ctx.stroke();
+
+  assert.equal(ctx.__calls.stroke, 1);
+});
+
+test('quadratic curve without a current point keeps native draw', () => {
+  const ctx = createEnvironment().createContext();
+
+  ctx.beginPath();
+  ctx.quadraticCurveTo(100, 50, 150, 50);
+  ctx.moveTo(400, 0);
+  ctx.lineTo(410, 0);
+  ctx.stroke();
+
+  assert.equal(ctx.__calls.stroke, 1);
+});
+
+test('offscreen arcTo path keeps native draw', () => {
+  const ctx = createEnvironment().createContext();
+
+  ctx.beginPath();
+  ctx.moveTo(400, 0);
+  ctx.lineTo(405, 0);
+  ctx.lineTo(405, 5);
+  ctx.arcTo(5, 0, 5, 5, 5);
+  ctx.stroke();
+
+  assert.equal(ctx.__calls.stroke, 1);
+});
+
+test('non-finite geometry disables culling for the path', () => {
+  const ctx = createEnvironment().createContext();
+
+  ctx.beginPath();
+  ctx.rect(Infinity, 0, 10, 10);
+  ctx.moveTo(400, 0);
+  ctx.lineTo(410, 0);
+  ctx.fill();
+  ctx.stroke();
+
+  assert.equal(ctx.__calls.fill, 1);
+  assert.equal(ctx.__calls.stroke, 1);
+});
+
+const GEOMETRY_CASES = [
+  ['arc', [0, 0, 5, 0, Math.PI * 2]],
+  ['ellipse', [0, 0, 5, 5, 0, 0, Math.PI * 2]],
+  ['rect', [0, 0, 5, 5]],
+  ['roundRect', [0, 0, 5, 5, 2]],
+  ['arcTo', [5, 0, 5, 5, 5]],
+  ['quadraticCurveTo', [5, 0, 5, 5]],
+  ['bezierCurveTo', [5, 0, 5, 5, 5, 5]],
+];
+
+for (const [name, expectedArgs] of GEOMETRY_CASES) {
+  test(`${name} forwards its arguments`, () => {
+    const ctx = createEnvironment().createContext();
+
+    ctx.beginPath();
+    ctx.moveTo(400, 0);
+    ctx.lineTo(405, 0);
+    ctx[name](...expectedArgs);
+    ctx.closePath();
+
+    assert.equal(ctx.__geometryCalls[name], 1);
+    assert.deepEqual([...ctx.__geometryArgs[name]], expectedArgs);
+  });
+}
+
+test('multi-subpath offscreen path skips fill and stroke', () => {
+  const ctx = createEnvironment().createContext();
+
+  ctx.beginPath();
+  ctx.moveTo(400, 0);
+  ctx.lineTo(405, 0);
+  ctx.lineTo(405, 5);
+  ctx.closePath();
+  ctx.moveTo(410, 0);
+  ctx.lineTo(415, 0);
+  ctx.lineTo(415, 5);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  assert.equal(ctx.__calls.fill, 0);
+  assert.equal(ctx.__calls.stroke, 0);
+  assert.equal(ctx.__calls.beginPath, 1);
+});
+
+test('multi-subpath path with a visible subpath keeps fill and stroke', () => {
+  const ctx = createEnvironment().createContext();
+
+  ctx.beginPath();
+  ctx.moveTo(400, 0);
+  ctx.lineTo(405, 0);
+  ctx.lineTo(405, 5);
+  ctx.closePath();
+  ctx.moveTo(10, 0);
+  ctx.lineTo(15, 0);
+  ctx.lineTo(15, 5);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  assert.equal(ctx.__calls.fill, 1);
+  assert.equal(ctx.__calls.stroke, 1);
+});
+
+test('beginPath resets tracking for the next path', () => {
+  const ctx = createEnvironment().createContext();
+
+  tracePolygon(ctx, [[0, 0], [10, 0], [10, 10], [0, 10]]);
+  tracePolygon(ctx, [[500, 0], [510, 0], [510, 10], [500, 10]]);
+  ctx.stroke();
+
+  assert.equal(ctx.__calls.beginPath, 2);
+  assert.equal(ctx.__calls.stroke, 0);
+});
+
+test('stroke with a Path2D argument passes through even offscreen', () => {
+  const ctx = createEnvironment().createContext();
+  const path = {kind: 'path2d'};
+
+  tracePolygon(ctx, [[400, 0], [410, 0], [410, 10], [400, 10]]);
+  ctx.stroke(path);
+
+  assert.equal(ctx.__calls.stroke, 1);
+  assert.equal(ctx.__strokeArgs.length, 1);
+  assert.equal(ctx.__strokeArgs[0], path);
+});
+
+test('fill with a Path2D argument passes through even offscreen', () => {
+  const ctx = createEnvironment().createContext();
+  const path = {kind: 'path2d'};
+
+  tracePolygon(ctx, [[400, 0], [420, 0], [420, 10], [400, 10]]);
+  ctx.fill(path);
+
+  assert.equal(ctx.__calls.fill, 1);
+  assert.equal(ctx.__fillArgs.length, 1);
+  assert.equal(ctx.__fillArgs[0], path);
+});
+
+test('reset clears the tracked path before stroke', () => {
+  const ctx = createEnvironment().createContext();
+
+  tracePolygon(ctx, [[400, 0], [410, 0], [410, 10], [400, 10]]);
+  ctx.reset();
+  ctx.stroke();
+
+  assert.equal(ctx.__calls.reset, 1);
+  assert.equal(ctx.__calls.stroke, 1);
+});
+
+test('stroke culling keeps near-edge strokes when line width reaches canvas', () => {
+  const ctx = createEnvironment().createContext();
+  ctx.lineWidth = 20;
+  ctx.lineJoin = 'round';
+
+  tracePolygon(ctx, [[-8, 0], [-2, 0], [-2, 20], [-8, 20]]);
+  ctx.fill();
+  ctx.stroke();
+
+  assert.equal(ctx.__calls.fill, 0);
+  assert.equal(ctx.__calls.stroke, 1);
+});
+
+test('stroke culling pads bounds by miter limit', () => {
+  const ctx = createEnvironment().createContext();
+  ctx.lineWidth = 2;
+  ctx.lineJoin = 'miter';
+  ctx.miterLimit = 10;
+
+  tracePolygon(ctx, [[-18, 0], [-8, 0], [-8, 20], [-18, 20]]);
+  ctx.stroke();
+  assert.equal(ctx.__calls.stroke, 1);
+
+  const far = createEnvironment().createContext();
+  far.lineWidth = 2;
+  far.lineJoin = 'miter';
+  far.miterLimit = 10;
+  tracePolygon(far, [[-21, 0], [-11, 0], [-11, 20], [-21, 20]]);
+  far.stroke();
+  assert.equal(far.__calls.stroke, 0);
+});
+
+test('stroke margin is padded in user space before transform', () => {
+  const ctx = createEnvironment().createContext();
+  ctx.__transform = {a: 10, b: 0, c: 0, d: 10, e: 0, f: 0};
+  ctx.lineWidth = 20;
+  ctx.lineJoin = 'round';
+
+  tracePolygon(ctx, [[-8, 0], [-2, 0], [-2, 20], [-8, 20]]);
+  ctx.stroke();
+
+  assert.equal(ctx.__calls.stroke, 1);
+});
+
+const SHADOW_EFFECTS = [
+  ['shadowOffsetX', 100],
+  ['shadowOffsetY', 100],
+  ['shadowBlur', 5],
+];
+
+for (const [property, value] of SHADOW_EFFECTS) {
+  test(`culling keeps paths when ${property} may paint onscreen`, () => {
+    const ctx = createEnvironment().createContext();
+    ctx[property] = value;
+    tracePolygon(ctx, [[-50, 10], [-10, 10], [-10, 30], [-50, 30]]);
+    ctx.fill();
+    ctx.stroke();
+
+    assert.equal(ctx.__calls.fill, 1);
+    assert.equal(ctx.__calls.stroke, 1);
+  });
+}
+
+test('culling keeps paths when a filter may paint onscreen', () => {
+  const ctx = createEnvironment().createContext();
+  ctx.filter = 'blur(5px)';
+  tracePolygon(ctx, [[400, 0], [410, 0], [410, 20], [400, 20]]);
+  ctx.fill();
+  ctx.stroke();
+
+  assert.equal(ctx.__calls.fill, 1);
+  assert.equal(ctx.__calls.stroke, 1);
 });
