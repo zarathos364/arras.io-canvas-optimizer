@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         arras.io canvas optimizer
 // @namespace    https://github.com/zarathos364/arras.io-canvas-optimizer
-// @version      0.0.3
+// @version      0.0.4
 // @description  Experimental Canvas 2D optimization userscript for arras.io.
 // @match        *://arras.io/*
 // @run-at       document-start
@@ -20,8 +20,23 @@
 
   /** @typedef {{kind: !PathKind, hasCurrentPoint: boolean, minX: number, minY: number, maxX: number, maxY: number}} PathTrack */
 
+  /** @typedef {{a: number, b: number, c: number, d: number, e: number, f: number, width: number, height: number, valid: boolean}} TransformCache */
+
+  const TRANSFORM_INVALIDATING_METHODS = [
+    'setTransform',
+    'resetTransform',
+    'transform',
+    'translate',
+    'scale',
+    'rotate',
+    'restore',
+  ];
+
   /** @type {!WeakMap<!CanvasRenderingContext2D, !PathTrack>} */
   const pathTracks = new WeakMap();
+
+  /** @type {!WeakMap<!CanvasRenderingContext2D, !TransformCache>} */
+  const transformCaches = new WeakMap();
 
   /** @type {?CanvasRenderingContext2D} */
   let lastPathContext = null;
@@ -216,6 +231,55 @@
   }
 
   /**
+   * @param {!CanvasRenderingContext2D} ctx
+   * @return {!TransformCache}
+   */
+  function getCachedTransform(ctx) {
+    let cache = transformCaches.get(ctx);
+    if (!cache) {
+      cache = {
+        a: 1,
+        b: 0,
+        c: 0,
+        d: 1,
+        e: 0,
+        f: 0,
+        width: 0,
+        height: 0,
+        valid: false,
+      };
+      transformCaches.set(ctx, cache);
+    }
+    const width = ctx.canvas.width;
+    const height = ctx.canvas.height;
+    // Dimension changes detect resize; same-value width/height assignments
+    // also reset the native context but are not observable from the context.
+    if (!cache.valid || cache.width !== width || cache.height !== height) {
+      const matrix = ctx.getTransform();
+      cache.a = matrix.a;
+      cache.b = matrix.b;
+      cache.c = matrix.c;
+      cache.d = matrix.d;
+      cache.e = matrix.e;
+      cache.f = matrix.f;
+      cache.width = width;
+      cache.height = height;
+      cache.valid = true;
+    }
+    return cache;
+  }
+
+  /**
+   * @param {!CanvasRenderingContext2D} ctx
+   */
+  function invalidateTransform(ctx) {
+    const cache = transformCaches.get(ctx);
+    if (cache) {
+      cache.valid = false;
+    }
+  }
+
+  /**
    * Allocation-free offscreen check for user-space bounds.
    *
    * @param {!CanvasRenderingContext2D} ctx
@@ -227,13 +291,13 @@
    * @return {boolean}
    */
   function isOffscreenBounds(ctx, minX, minY, maxX, maxY, margin) {
-    const matrix = ctx.getTransform();
-    const a = matrix.a;
-    const b = matrix.b;
-    const c = matrix.c;
-    const d = matrix.d;
-    const e = matrix.e;
-    const f = matrix.f;
+    const cache = getCachedTransform(ctx);
+    const a = cache.a;
+    const b = cache.b;
+    const c = cache.c;
+    const d = cache.d;
+    const e = cache.e;
+    const f = cache.f;
     const left = minX - margin;
     const top = minY - margin;
     const right = maxX + margin;
@@ -244,7 +308,7 @@
     const x2 = a * left + c * bottom + e;
     const x3 = a * right + c * bottom + e;
     if (Math.max(x0, x1, x2, x3) < 0 ||
-        Math.min(x0, x1, x2, x3) > ctx.canvas.width) {
+        Math.min(x0, x1, x2, x3) > cache.width) {
       return true;
     }
 
@@ -253,7 +317,7 @@
     const y2 = b * left + d * bottom + f;
     const y3 = b * right + d * bottom + f;
     return Math.max(y0, y1, y2, y3) < 0 ||
-      Math.min(y0, y1, y2, y3) > ctx.canvas.height;
+      Math.min(y0, y1, y2, y3) > cache.height;
   }
 
   /**
@@ -387,6 +451,17 @@
   }
 
   /**
+   * @param {(...args: any[]) => any} original
+   * @return {(this: CanvasRenderingContext2D, ...args: any[]) => any}
+   */
+  function createTransformInvalidator(original) {
+    return function() {
+      invalidateTransform(this);
+      return Reflect.apply(original, this, arguments);
+    };
+  }
+
+  /**
    * Skips fill/stroke for offscreen paths and drawImage for offscreen images.
    */
   function installCullingHooks() {
@@ -472,8 +547,17 @@
       const originalReset = proto.reset;
       proto.reset = function() {
         resetPathTrack(getPathTrack(this));
+        invalidateTransform(this);
         return originalReset.call(this);
       };
+    }
+
+    const methods = /** @type {!Object<string, *>} */ (proto);
+    for (const name of TRANSFORM_INVALIDATING_METHODS) {
+      const original = methods[name];
+      if (typeof original === 'function') {
+        methods[name] = createTransformInvalidator(original);
+      }
     }
 
     proto.fill = function() {

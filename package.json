@@ -1,6 +1,6 @@
 {
   "name": "arrasio-canvas-optimizer",
-  "version": "0.0.3",
+  "version": "0.0.4",
   "private": true,
   "scripts": {
     "check": "node --check index.js",

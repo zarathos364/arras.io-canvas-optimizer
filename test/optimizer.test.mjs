@@ -33,6 +33,8 @@ function createEnvironment() {
       this.__geometryCalls = Object.create(null);
       this.__geometryArgs = Object.create(null);
       this.__transform = {a: 1, b: 0, c: 0, d: 1, e: 0, f: 0};
+      this.__transformStack = [];
+      this.__getTransformCalls = 0;
     }
 
     __recordGeometry(name, args) {
@@ -66,6 +68,48 @@ function createEnvironment() {
     }
     reset() {
       this.__calls.reset++;
+      this.__transform = {a: 1, b: 0, c: 0, d: 1, e: 0, f: 0};
+      this.__transformStack = [];
+    }
+    __multiplyTransform(a, b, c, d, e, f) {
+      const m = this.__transform;
+      this.__transform = {
+        a: m.a * a + m.c * b,
+        b: m.b * a + m.d * b,
+        c: m.a * c + m.c * d,
+        d: m.b * c + m.d * d,
+        e: m.a * e + m.c * f + m.e,
+        f: m.b * e + m.d * f + m.f,
+      };
+    }
+    setTransform(a, b, c, d, e, f) {
+      this.__transform = {a, b, c, d, e, f};
+    }
+    resetTransform() {
+      this.__transform = {a: 1, b: 0, c: 0, d: 1, e: 0, f: 0};
+    }
+    transform(a, b, c, d, e, f) {
+      this.__multiplyTransform(a, b, c, d, e, f);
+    }
+    translate(x, y) {
+      this.__multiplyTransform(1, 0, 0, 1, x, y);
+    }
+    scale(x, y) {
+      this.__multiplyTransform(x, 0, 0, y, 0, 0);
+    }
+    rotate(angle) {
+      const cos = Math.cos(angle);
+      const sin = Math.sin(angle);
+      this.__multiplyTransform(cos, sin, -sin, cos, 0, 0);
+    }
+    save() {
+      this.__transformStack.push({...this.__transform});
+    }
+    restore() {
+      const saved = this.__transformStack.pop();
+      if (saved) {
+        this.__transform = {...saved};
+      }
     }
     arc(...args) {
       this.__recordGeometry('arc', args);
@@ -89,6 +133,7 @@ function createEnvironment() {
       this.__recordGeometry('bezierCurveTo', args);
     }
     getTransform() {
+      this.__getTransformCalls++;
       return this.__transform;
     }
   }
@@ -695,3 +740,118 @@ for (const [property, value] of DRAW_IMAGE_EFFECTS) {
     assert.equal(ctx.__calls.drawImage, 1);
   });
 }
+
+test('transform cache is reused between draw checks', () => {
+  const ctx = createEnvironment().createContext();
+
+  tracePolygon(ctx, [[0, 0], [10, 0], [10, 10], [0, 10]]);
+  ctx.fill();
+  ctx.fill();
+  ctx.drawImage({width: 20, height: 20}, 10, 10);
+
+  assert.equal(ctx.__calls.fill, 2);
+  assert.equal(ctx.__calls.drawImage, 1);
+  assert.equal(ctx.__getTransformCalls, 1);
+});
+
+const TRANSFORM_INVALIDATIONS = [
+  ['setTransform', (ctx) => ctx.setTransform(1, 0, 0, 1, 400, 0), true],
+  ['transform', (ctx) => ctx.transform(1, 0, 0, 1, 400, 0), true],
+  ['translate', (ctx) => ctx.translate(400, 0), true],
+  ['scale', (ctx) => ctx.scale(4, 1), true],
+  ['rotate', (ctx) => ctx.rotate(Math.PI / 4), false],
+];
+
+for (const [name, applyTransform, becomesOffscreen] of
+  TRANSFORM_INVALIDATIONS) {
+  test(`transform cache invalidates on ${name}`, () => {
+    const ctx = createEnvironment().createContext();
+
+    tracePolygon(ctx, [[100, 0], [110, 0], [110, 10], [100, 10]]);
+    ctx.fill();
+    applyTransform(ctx);
+    ctx.fill();
+
+    assert.equal(ctx.__getTransformCalls, 2);
+    assert.equal(ctx.__calls.fill, becomesOffscreen ? 1 : 2);
+  });
+}
+
+test('transform cache invalidates on resetTransform', () => {
+  const ctx = createEnvironment().createContext();
+  ctx.setTransform(1, 0, 0, 1, 400, 0);
+
+  tracePolygon(ctx, [[100, 0], [110, 0], [110, 10], [100, 10]]);
+  ctx.fill();
+  ctx.resetTransform();
+  ctx.fill();
+
+  assert.equal(ctx.__getTransformCalls, 2);
+  assert.equal(ctx.__calls.fill, 1);
+});
+
+test('transform cache persists across save and invalidates on restore', () => {
+  const ctx = createEnvironment().createContext();
+
+  tracePolygon(ctx, [[100, 0], [110, 0], [110, 10], [100, 10]]);
+  ctx.fill();
+  ctx.save();
+  ctx.fill();
+  ctx.translate(400, 0);
+  ctx.fill();
+  ctx.restore();
+  ctx.fill();
+
+  assert.equal(ctx.__getTransformCalls, 3);
+  assert.equal(ctx.__calls.fill, 3);
+});
+
+test('transform cache invalidates on reset', () => {
+  const ctx = createEnvironment().createContext();
+  ctx.setTransform(1, 0, 0, 1, 400, 0);
+
+  tracePolygon(ctx, [[100, 0], [110, 0], [110, 10], [100, 10]]);
+  ctx.fill();
+  ctx.reset();
+  tracePolygon(ctx, [[100, 0], [110, 0], [110, 10], [100, 10]]);
+  ctx.fill();
+
+  assert.equal(ctx.__getTransformCalls, 2);
+  assert.equal(ctx.__calls.fill, 1);
+});
+
+const RESIZE_CASES = [
+  ['width', [[100, 0], [110, 0], [110, 10], [100, 10]]],
+  ['height', [[0, 100], [10, 100], [10, 110], [0, 110]]],
+];
+
+for (const [property, points] of RESIZE_CASES) {
+  test(`transform cache refreshes when canvas ${property} changes`, () => {
+    const ctx = createEnvironment().createContext();
+
+    tracePolygon(ctx, points);
+    ctx.fill();
+    ctx.canvas[property] = 50;
+    ctx.fill();
+
+    assert.equal(ctx.__getTransformCalls, 2);
+    assert.equal(ctx.__calls.fill, 1);
+  });
+}
+
+test('transform caches stay independent across contexts', () => {
+  const env = createEnvironment();
+  const first = env.createContext();
+  const second = env.createContext();
+  first.setTransform(1, 0, 0, 1, 400, 0);
+
+  tracePolygon(first, [[100, 0], [110, 0], [110, 10], [100, 10]]);
+  tracePolygon(second, [[100, 0], [110, 0], [110, 10], [100, 10]]);
+  first.fill();
+  second.fill();
+
+  assert.equal(first.__calls.fill, 0);
+  assert.equal(second.__calls.fill, 1);
+  assert.equal(first.__getTransformCalls, 1);
+  assert.equal(second.__getTransformCalls, 1);
+});
