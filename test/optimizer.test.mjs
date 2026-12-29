@@ -414,19 +414,27 @@ test('offscreen arcTo path keeps native draw', () => {
   assert.equal(ctx.__calls.stroke, 1);
 });
 
-test('non-finite geometry disables culling for the path', () => {
-  const ctx = createEnvironment().createContext();
+const NON_FINITE_GEOMETRY_CASES = [
+  ['rect', (ctx) => ctx.rect(Infinity, 0, 10, 10)],
+  ['arc', (ctx) => ctx.arc(NaN, 0, 5, 0, Math.PI * 2)],
+  ['ellipse', (ctx) => ctx.ellipse(0, 0, Infinity, 5, 0, 0, Math.PI * 2)],
+];
 
-  ctx.beginPath();
-  ctx.rect(Infinity, 0, 10, 10);
-  ctx.moveTo(400, 0);
-  ctx.lineTo(410, 0);
-  ctx.fill();
-  ctx.stroke();
+for (const [name, addGeometry] of NON_FINITE_GEOMETRY_CASES) {
+  test(`non-finite ${name} geometry disables culling for the path`, () => {
+    const ctx = createEnvironment().createContext();
 
-  assert.equal(ctx.__calls.fill, 1);
-  assert.equal(ctx.__calls.stroke, 1);
-});
+    ctx.beginPath();
+    addGeometry(ctx);
+    ctx.moveTo(400, 0);
+    ctx.lineTo(410, 0);
+    ctx.fill();
+    ctx.stroke();
+
+    assert.equal(ctx.__calls.fill, 1);
+    assert.equal(ctx.__calls.stroke, 1);
+  });
+}
 
 const GEOMETRY_CASES = [
   ['arc', [0, 0, 5, 0, Math.PI * 2]],

@@ -184,9 +184,7 @@
         Math.min(y, bottom),
         Math.max(x, right),
         Math.max(y, bottom));
-    if (track.kind !== 'unknown') {
-      track.hasCurrentPoint = true;
-    }
+    track.hasCurrentPoint = true;
   }
 
   /**
@@ -196,14 +194,6 @@
    * @param {number} radius
    */
   function recordArc(track, x, y, radius) {
-    if (track.kind === 'unknown') {
-      return;
-    }
-    if (!Number.isFinite(x) || !Number.isFinite(y) ||
-        !Number.isFinite(radius)) {
-      track.kind = 'unknown';
-      return;
-    }
     const extent = Math.abs(radius);
     addPathBounds(track, x - extent, y - extent, x + extent, y + extent);
     track.hasCurrentPoint = true;
@@ -217,14 +207,6 @@
    * @param {number} radiusY
    */
   function recordEllipse(track, x, y, radiusX, radiusY) {
-    if (track.kind === 'unknown') {
-      return;
-    }
-    if (!Number.isFinite(x) || !Number.isFinite(y) ||
-        !Number.isFinite(radiusX) || !Number.isFinite(radiusY)) {
-      track.kind = 'unknown';
-      return;
-    }
     const extent = Math.max(Math.abs(radiusX), Math.abs(radiusY));
     addPathBounds(track, x - extent, y - extent, x + extent, y + extent);
     track.hasCurrentPoint = true;
@@ -346,14 +328,15 @@
 
   /**
    * @param {!CanvasRenderingContext2D} ctx
-   * @param {number} margin
+   * @param {boolean} isStroke
    * @return {boolean}
    */
-  function shouldCullPath(ctx, margin) {
+  function shouldCullPath(ctx, isStroke) {
     const track = getPathTrack(ctx);
     if (track.kind !== 'known' || hasShadowOrFilter(ctx)) {
       return false;
     }
+    const margin = isStroke ? strokeCullMargin(ctx) : 0;
     return isOffscreenBounds(
         ctx, track.minX, track.minY, track.maxX, track.maxY, margin);
   }
@@ -375,12 +358,14 @@
         !Number.isFinite(width) || !Number.isFinite(height)) {
       return false;
     }
+    const right = x + width;
+    const bottom = y + height;
     return isOffscreenBounds(
         ctx,
-        Math.min(x, x + width),
-        Math.min(y, y + height),
-        Math.max(x, x + width),
-        Math.max(y, y + height),
+        Math.min(x, right),
+        Math.min(y, bottom),
+        Math.max(x, right),
+        Math.max(y, bottom),
         0);
   }
 
@@ -564,7 +549,7 @@
       if (arguments.length !== 0) {
         return Reflect.apply(originalFill, this, arguments);
       }
-      if (shouldCullPath(this, 0)) {
+      if (shouldCullPath(this, false)) {
         return;
       }
       return originalFill.call(this);
@@ -574,7 +559,7 @@
       if (arguments.length !== 0) {
         return Reflect.apply(originalStroke, this, arguments);
       }
-      if (shouldCullPath(this, strokeCullMargin(this))) {
+      if (shouldCullPath(this, true)) {
         return;
       }
       return originalStroke.call(this);
