@@ -458,6 +458,22 @@ test('beginPath resets tracking for the next path', () => {
   assert.equal(ctx.__calls.stroke, 0);
 });
 
+test('path tracking stays independent across contexts', () => {
+  const env = createEnvironment();
+  const first = env.createContext();
+  const second = env.createContext();
+
+  tracePolygon(first, [[0, 0], [10, 0], [10, 10], [0, 10]]);
+  tracePolygon(second, [[400, 0], [410, 0], [410, 10], [400, 10]]);
+  second.fill();
+  first.fill();
+  first.fill();
+  second.fill();
+
+  assert.equal(first.__calls.fill, 2);
+  assert.equal(second.__calls.fill, 0);
+});
+
 test('stroke with a Path2D argument passes through even offscreen', () => {
   const ctx = createEnvironment().createContext();
   const path = {kind: 'path2d'};

@@ -23,6 +23,12 @@
   /** @type {!WeakMap<!CanvasRenderingContext2D, !PathTrack>} */
   const pathTracks = new WeakMap();
 
+  /** @type {?CanvasRenderingContext2D} */
+  let lastPathContext = null;
+
+  /** @type {?PathTrack} */
+  let lastPathTrack = null;
+
   /** @type {!PathTrack} */
   const EMPTY_PATH_TRACK = {
     kind: 'empty',
@@ -52,11 +58,16 @@
    * @return {!PathTrack}
    */
   function getPathTrack(ctx) {
+    if (ctx === lastPathContext && lastPathTrack) {
+      return lastPathTrack;
+    }
     let track = pathTracks.get(ctx);
     if (!track) {
       track = createPathTrack();
       pathTracks.set(ctx, track);
     }
+    lastPathContext = ctx;
+    lastPathTrack = track;
     return track;
   }
 
@@ -389,8 +400,10 @@
     const originalArcTo = proto.arcTo;
     const originalQuadraticCurveTo = proto.quadraticCurveTo;
     const originalBezierCurveTo = proto.bezierCurveTo;
-    const originalStroke = proto.stroke;
-    const originalFill = proto.fill;
+    const originalStroke =
+      /** @type {(...args: any[]) => any} */ (proto.stroke);
+    const originalFill =
+      /** @type {(...args: any[]) => any} */ (proto.fill);
     const originalDrawImage = proto.drawImage;
 
     proto.beginPath = function() {
@@ -464,18 +477,23 @@
     }
 
     proto.fill = function() {
-      if (arguments.length === 0 && shouldCullPath(this, 0)) {
+      if (arguments.length !== 0) {
+        return Reflect.apply(originalFill, this, arguments);
+      }
+      if (shouldCullPath(this, 0)) {
         return;
       }
-      return Reflect.apply(originalFill, this, arguments);
+      return originalFill.call(this);
     };
 
     proto.stroke = function() {
-      if (arguments.length === 0 &&
-          shouldCullPath(this, strokeCullMargin(this))) {
+      if (arguments.length !== 0) {
+        return Reflect.apply(originalStroke, this, arguments);
+      }
+      if (shouldCullPath(this, strokeCullMargin(this))) {
         return;
       }
-      return Reflect.apply(originalStroke, this, arguments);
+      return originalStroke.call(this);
     };
 
     proto.drawImage = function() {
