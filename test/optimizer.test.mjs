@@ -24,10 +24,12 @@ function createEnvironment() {
         closePath: 0,
         stroke: 0,
         fill: 0,
+        drawImage: 0,
         reset: 0,
       };
       this.__strokeArgs = null;
       this.__fillArgs = null;
+      this.__drawImageArgs = null;
       this.__geometryCalls = Object.create(null);
       this.__geometryArgs = Object.create(null);
       this.__transform = {a: 1, b: 0, c: 0, d: 1, e: 0, f: 0};
@@ -57,6 +59,10 @@ function createEnvironment() {
     stroke(...args) {
       this.__calls.stroke++;
       this.__strokeArgs = args;
+    }
+    drawImage(...args) {
+      this.__calls.drawImage++;
+      this.__drawImageArgs = args;
     }
     reset() {
       this.__calls.reset++;
@@ -560,3 +566,116 @@ test('culling keeps paths when a filter may paint onscreen', () => {
   assert.equal(ctx.__calls.fill, 1);
   assert.equal(ctx.__calls.stroke, 1);
 });
+
+test('offscreen drawImage with 5 args skips native draw', () => {
+  const ctx = createEnvironment().createContext();
+  const image = {width: 20, height: 20};
+
+  ctx.drawImage(image, 400, 10, 20, 20);
+
+  assert.equal(ctx.__calls.drawImage, 0);
+});
+
+test('offscreen drawImage with 9 args skips native draw', () => {
+  const ctx = createEnvironment().createContext();
+  const image = {width: 20, height: 20};
+
+  ctx.drawImage(image, 0, 0, 10, 10, 400, 10, 20, 20);
+
+  assert.equal(ctx.__calls.drawImage, 0);
+});
+
+test('offscreen drawImage with 3 args skips native draw', () => {
+  const ctx = createEnvironment().createContext();
+  const image = {width: 20, height: 20};
+
+  ctx.drawImage(image, 400, 10);
+
+  assert.equal(ctx.__calls.drawImage, 0);
+});
+
+test('3-arg drawImage uses intrinsic size for bounds', () => {
+  const image = {width: 20, height: 20};
+
+  const horizontal = createEnvironment().createContext();
+  horizontal.drawImage(image, -10, 10);
+  assert.equal(horizontal.__calls.drawImage, 1);
+
+  const vertical = createEnvironment().createContext();
+  vertical.drawImage(image, 10, -10);
+  assert.equal(vertical.__calls.drawImage, 1);
+});
+
+test('drawImage with unknown intrinsic size keeps native draw', () => {
+  const ctx = createEnvironment().createContext();
+
+  ctx.drawImage({}, 400, 10);
+
+  assert.equal(ctx.__calls.drawImage, 1);
+});
+
+test('partially visible drawImage keeps native draw and arguments', () => {
+  const ctx = createEnvironment().createContext();
+  const image = {width: 20, height: 20};
+
+  ctx.drawImage(image, 290, 10, 20, 20);
+
+  assert.equal(ctx.__calls.drawImage, 1);
+  assert.equal(ctx.__drawImageArgs.length, 5);
+  assert.equal(ctx.__drawImageArgs[0], image);
+  assert.deepEqual([...ctx.__drawImageArgs.slice(1)], [290, 10, 20, 20]);
+});
+
+test('drawImage bounds handle negative origins and sizes', () => {
+  const image = {width: 20, height: 20};
+
+  const left = createEnvironment().createContext();
+  left.drawImage(image, -10, 10, 20, 20);
+  assert.equal(left.__calls.drawImage, 1);
+
+  const flipped = createEnvironment().createContext();
+  flipped.drawImage(image, 310, 10, -20, 20);
+  assert.equal(flipped.__calls.drawImage, 1);
+
+  const offscreen = createEnvironment().createContext();
+  offscreen.drawImage(image, 390, 10, -20, 20);
+  assert.equal(offscreen.__calls.drawImage, 0);
+});
+
+test('drawImage with unexpected arity keeps native draw', () => {
+  const ctx = createEnvironment().createContext();
+  const image = {width: 20, height: 20};
+
+  ctx.drawImage(image, 400, 10, 20, 20, 0, 0);
+
+  assert.equal(ctx.__calls.drawImage, 1);
+});
+
+test('drawImage culling uses the current transform', () => {
+  const ctx = createEnvironment().createContext();
+  const image = {width: 20, height: 20};
+  ctx.__transform = {a: 2, b: 0, c: 0, d: 2, e: 0, f: 0};
+
+  ctx.drawImage(image, 160, 0, 10, 10);
+
+  assert.equal(ctx.__calls.drawImage, 0);
+});
+
+const DRAW_IMAGE_EFFECTS = [
+  ['shadowOffsetX', 100],
+  ['shadowOffsetY', 100],
+  ['shadowBlur', 5],
+  ['filter', 'blur(5px)'],
+];
+
+for (const [property, value] of DRAW_IMAGE_EFFECTS) {
+  test(`drawImage culling stays native with ${property}`, () => {
+    const ctx = createEnvironment().createContext();
+    const image = {width: 20, height: 20};
+    ctx[property] = value;
+
+    ctx.drawImage(image, 400, 10, 20, 20);
+
+    assert.equal(ctx.__calls.drawImage, 1);
+  });
+}

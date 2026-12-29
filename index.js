@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         arras.io canvas optimizer
 // @namespace    https://github.com/zarathos364/arras.io-canvas-optimizer
-// @version      0.0.2
+// @version      0.0.3
 // @description  Experimental Canvas 2D optimization userscript for arras.io.
 // @match        *://arras.io/*
 // @run-at       document-start
@@ -205,40 +205,44 @@
   }
 
   /**
+   * Allocation-free offscreen check for user-space bounds.
+   *
    * @param {!CanvasRenderingContext2D} ctx
-   * @param {!PathTrack} track
-   * @param {number} margin User-space padding around the tracked bounds.
-   * @return {{minX: number, minY: number, maxX: number, maxY: number}}
-   */
-  function screenBounds(ctx, track, margin) {
-    const matrix = ctx.getTransform();
-    let minX = Infinity;
-    let minY = Infinity;
-    let maxX = -Infinity;
-    let maxY = -Infinity;
-    const xs = [track.minX - margin, track.maxX + margin];
-    const ys = [track.minY - margin, track.maxY + margin];
-    for (const x of xs) {
-      for (const y of ys) {
-        const tx = matrix.a * x + matrix.c * y + matrix.e;
-        const ty = matrix.b * x + matrix.d * y + matrix.f;
-        minX = Math.min(minX, tx);
-        maxX = Math.max(maxX, tx);
-        minY = Math.min(minY, ty);
-        maxY = Math.max(maxY, ty);
-      }
-    }
-    return {minX, minY, maxX, maxY};
-  }
-
-  /**
-   * @param {!CanvasRenderingContext2D} ctx
-   * @param {{minX: number, minY: number, maxX: number, maxY: number}} bounds
+   * @param {number} minX
+   * @param {number} minY
+   * @param {number} maxX
+   * @param {number} maxY
+   * @param {number} margin User-space padding around the bounds.
    * @return {boolean}
    */
-  function isOffscreen(ctx, bounds) {
-    return bounds.maxX < 0 || bounds.maxY < 0 ||
-      bounds.minX > ctx.canvas.width || bounds.minY > ctx.canvas.height;
+  function isOffscreenBounds(ctx, minX, minY, maxX, maxY, margin) {
+    const matrix = ctx.getTransform();
+    const a = matrix.a;
+    const b = matrix.b;
+    const c = matrix.c;
+    const d = matrix.d;
+    const e = matrix.e;
+    const f = matrix.f;
+    const left = minX - margin;
+    const top = minY - margin;
+    const right = maxX + margin;
+    const bottom = maxY + margin;
+
+    const x0 = a * left + c * top + e;
+    const x1 = a * right + c * top + e;
+    const x2 = a * left + c * bottom + e;
+    const x3 = a * right + c * bottom + e;
+    if (Math.max(x0, x1, x2, x3) < 0 ||
+        Math.min(x0, x1, x2, x3) > ctx.canvas.width) {
+      return true;
+    }
+
+    const y0 = b * left + d * top + f;
+    const y1 = b * right + d * top + f;
+    const y2 = b * left + d * bottom + f;
+    const y3 = b * right + d * bottom + f;
+    return Math.max(y0, y1, y2, y3) < 0 ||
+      Math.min(y0, y1, y2, y3) > ctx.canvas.height;
   }
 
   /**
@@ -275,13 +279,106 @@
     if (track.kind !== 'known' || hasShadowOrFilter(ctx)) {
       return false;
     }
-    return isOffscreen(ctx, screenBounds(ctx, track, margin));
+    return isOffscreenBounds(
+        ctx, track.minX, track.minY, track.maxX, track.maxY, margin);
   }
 
   /**
-   * Skips fill/stroke when all tracked path geometry is offscreen.
+   * Returns true when a destination rectangle is fully outside the canvas.
+   * Negative widths/heights are normalized to a bounding box. Non-finite
+   * values return false so the drawing call stays native.
+   *
+   * @param {!CanvasRenderingContext2D} ctx
+   * @param {number} x
+   * @param {number} y
+   * @param {number} width
+   * @param {number} height
+   * @return {boolean}
    */
-  function installPathCullingHooks() {
+  function isOffscreenDestRect(ctx, x, y, width, height) {
+    if (!Number.isFinite(x) || !Number.isFinite(y) ||
+        !Number.isFinite(width) || !Number.isFinite(height)) {
+      return false;
+    }
+    return isOffscreenBounds(
+        ctx,
+        Math.min(x, x + width),
+        Math.min(y, y + height),
+        Math.max(x, x + width),
+        Math.max(y, y + height),
+        0);
+  }
+
+  /**
+   * Resolves the intrinsic size for drawImage(image, dx, dy) and checks its
+   * destination bounds. Returns false when the image size is unavailable, so
+   * the call stays native.
+   *
+   * @param {!CanvasRenderingContext2D} ctx
+   * @param {*} image
+   * @param {number} x
+   * @param {number} y
+   * @return {boolean}
+   */
+  function isOffscreenDrawImage3Args(ctx, image, x, y) {
+    const imageWidth = image &&
+      (image.naturalWidth || image.videoWidth || image.width);
+    const imageHeight = image &&
+      (image.naturalHeight || image.videoHeight || image.height);
+    const width = Number(imageWidth);
+    const height = Number(imageHeight);
+    if (!(width > 0) || !(height > 0)) {
+      return false;
+    }
+    return isOffscreenDestRect(ctx, x, y, width, height);
+  }
+
+  /**
+   * Returns true when a drawImage destination rectangle is fully outside the
+   * canvas, so the call can be skipped when no shadow or filter is active.
+   *
+   * Canvas supports these call layouts:
+   *   3 args: (image, dx, dy)
+   *   5 args: (image, dx, dy, dWidth, dHeight)
+   *   9 args: (image, sx, sy, sWidth, sHeight, dx, dy, dWidth, dHeight)
+   *
+   * Without shadows or filters, only the destination rectangle
+   * (dx, dy, dWidth, dHeight) determines visibility. For the 3-arg form it
+   * comes from the image's intrinsic size. The drawImage hook checks
+   * hasShadowOrFilter before calling this, because those effects can paint
+   * outside the destination rectangle. Unsupported arities, unknown image
+   * sizes, and non-finite values return false so the call is forwarded to the
+   * native method unchanged.
+   *
+   * @param {!CanvasRenderingContext2D} ctx
+   * @param {!IArguments} args Raw drawImage arguments.
+   * @return {boolean}
+   */
+  function isOffscreenDrawImageArgs(ctx, args) {
+    const count = args.length;
+    if (count === 9) {
+      // Args 5..8 are dx, dy, dWidth, dHeight.
+      return isOffscreenDestRect(
+          ctx, Number(args[5]), Number(args[6]),
+          Number(args[7]), Number(args[8]));
+    }
+    if (count === 5) {
+      // Args 1..4 are dx, dy, dWidth, dHeight.
+      return isOffscreenDestRect(
+          ctx, Number(args[1]), Number(args[2]),
+          Number(args[3]), Number(args[4]));
+    }
+    if (count !== 3) {
+      return false;
+    }
+    return isOffscreenDrawImage3Args(
+        ctx, args[0], Number(args[1]), Number(args[2]));
+  }
+
+  /**
+   * Skips fill/stroke for offscreen paths and drawImage for offscreen images.
+   */
+  function installCullingHooks() {
     const originalBeginPath = proto.beginPath;
     const originalMoveTo = proto.moveTo;
     const originalLineTo = proto.lineTo;
@@ -294,6 +391,7 @@
     const originalBezierCurveTo = proto.bezierCurveTo;
     const originalStroke = proto.stroke;
     const originalFill = proto.fill;
+    const originalDrawImage = proto.drawImage;
 
     proto.beginPath = function() {
       resetPathTrack(getPathTrack(this));
@@ -379,7 +477,15 @@
       }
       return Reflect.apply(originalStroke, this, arguments);
     };
+
+    proto.drawImage = function() {
+      if (!hasShadowOrFilter(this) &&
+          isOffscreenDrawImageArgs(this, arguments)) {
+        return;
+      }
+      return Reflect.apply(originalDrawImage, this, arguments);
+    };
   }
 
-  installPathCullingHooks();
+  installCullingHooks();
 })();
