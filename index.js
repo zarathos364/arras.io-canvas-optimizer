@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         arras.io canvas optimizer
 // @namespace    https://github.com/zarathos364/arras.io-canvas-optimizer
-// @version      0.0.4
+// @version      0.0.5
 // @description  Experimental Canvas 2D optimization userscript for arras.io.
 // @match        *://arras.io/*
 // @run-at       document-start
@@ -217,6 +217,9 @@
    * @return {!TransformCache}
    */
   function getCachedTransform(ctx) {
+    const canvas = ctx.canvas;
+    const width = canvas.width;
+    const height = canvas.height;
     let cache = transformCaches.get(ctx);
     if (!cache) {
       cache = {
@@ -226,17 +229,23 @@
         d: 1,
         e: 0,
         f: 0,
-        width: 0,
-        height: 0,
+        width,
+        height,
         valid: false,
       };
       transformCaches.set(ctx, cache);
+    } else if (cache.width !== width || cache.height !== height) {
+      // Dimension changes detect resize; same-value width/height assignments
+      // also reset the native context but are not observable from the context.
+      cache.width = width;
+      cache.height = height;
+      cache.valid = false;
+      const track = pathTracks.get(ctx);
+      if (track) {
+        resetPathTrack(track);
+      }
     }
-    const width = ctx.canvas.width;
-    const height = ctx.canvas.height;
-    // Dimension changes detect resize; same-value width/height assignments
-    // also reset the native context but are not observable from the context.
-    if (!cache.valid || cache.width !== width || cache.height !== height) {
+    if (!cache.valid) {
       const matrix = ctx.getTransform();
       cache.a = matrix.a;
       cache.b = matrix.b;
@@ -244,8 +253,6 @@
       cache.d = matrix.d;
       cache.e = matrix.e;
       cache.f = matrix.f;
-      cache.width = width;
-      cache.height = height;
       cache.valid = true;
     }
     return cache;
@@ -310,20 +317,31 @@
    */
   function strokeCullMargin(ctx) {
     const halfWidth = Math.abs(ctx.lineWidth) / 2;
-    if (ctx.lineJoin !== 'miter') {
-      return halfWidth;
+    let margin = halfWidth;
+    if (ctx.lineCap === 'square') {
+      margin = halfWidth * Math.SQRT2;
     }
-    return halfWidth * Math.max(1, ctx.miterLimit);
+    if (ctx.lineJoin === 'miter') {
+      margin = Math.max(margin, halfWidth * Math.max(1, ctx.miterLimit));
+    }
+    return margin;
   }
 
   /**
+   * Shadows, filters, and non-default composite modes can paint or erase
+   * pixels outside the shape bounds.
+   *
    * @param {!CanvasRenderingContext2D} ctx
    * @return {boolean}
    */
-  function hasShadowOrFilter(ctx) {
-    return ctx.shadowBlur !== 0 || ctx.shadowOffsetX !== 0 ||
-      ctx.shadowOffsetY !== 0 ||
-      (typeof ctx.filter === 'string' && ctx.filter !== 'none');
+  function hasCullBlockingState(ctx) {
+    if (ctx.globalCompositeOperation !== 'source-over' ||
+        ctx.shadowBlur !== 0 || ctx.shadowOffsetX !== 0 ||
+        ctx.shadowOffsetY !== 0) {
+      return true;
+    }
+    const filter = ctx.filter;
+    return typeof filter === 'string' && filter !== 'none';
   }
 
   /**
@@ -333,12 +351,21 @@
    */
   function shouldCullPath(ctx, isStroke) {
     const track = getPathTrack(ctx);
-    if (track.kind !== 'known' || hasShadowOrFilter(ctx)) {
+    if (track.kind !== 'known') {
       return false;
     }
-    const margin = isStroke ? strokeCullMargin(ctx) : 0;
-    return isOffscreenBounds(
-        ctx, track.minX, track.minY, track.maxX, track.maxY, margin);
+    if (!isOffscreenBounds(
+        ctx, track.minX, track.minY, track.maxX, track.maxY, 0)) {
+      return false;
+    }
+    if (isStroke) {
+      const margin = strokeCullMargin(ctx);
+      if (!isOffscreenBounds(
+          ctx, track.minX, track.minY, track.maxX, track.maxY, margin)) {
+        return false;
+      }
+    }
+    return !hasCullBlockingState(ctx);
   }
 
   /**
@@ -395,20 +422,20 @@
 
   /**
    * Returns true when a drawImage destination rectangle is fully outside the
-   * canvas, so the call can be skipped when no shadow or filter is active.
+   * canvas, so the call can be skipped when the context state allows culling.
    *
    * Canvas supports these call layouts:
    *   3 args: (image, dx, dy)
    *   5 args: (image, dx, dy, dWidth, dHeight)
    *   9 args: (image, sx, sy, sWidth, sHeight, dx, dy, dWidth, dHeight)
    *
-   * Without shadows or filters, only the destination rectangle
-   * (dx, dy, dWidth, dHeight) determines visibility. For the 3-arg form it
-   * comes from the image's intrinsic size. The drawImage hook checks
-   * hasShadowOrFilter before calling this, because those effects can paint
-   * outside the destination rectangle. Unsupported arities, unknown image
-   * sizes, and non-finite values return false so the call is forwarded to the
-   * native method unchanged.
+   * Without shadows, filters, or non-default composite modes, only the
+   * destination rectangle (dx, dy, dWidth, dHeight) determines visibility. For
+   * the 3-arg form it comes from the image's intrinsic size. The drawImage
+   * hook calls this first and checks hasCullBlockingState afterward, because
+   * those effects can paint or erase outside the destination rectangle.
+   * Unsupported arities, unknown image sizes, and non-finite values return
+   * false so the call is forwarded to the native method unchanged.
    *
    * @param {!CanvasRenderingContext2D} ctx
    * @param {!IArguments} args Raw drawImage arguments.
@@ -566,8 +593,8 @@
     };
 
     proto.drawImage = function() {
-      if (!hasShadowOrFilter(this) &&
-          isOffscreenDrawImageArgs(this, arguments)) {
+      if (isOffscreenDrawImageArgs(this, arguments) &&
+          !hasCullBlockingState(this)) {
         return;
       }
       return Reflect.apply(originalDrawImage, this, arguments);

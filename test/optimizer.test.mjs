@@ -9,14 +9,17 @@ const OPTIMIZER_SOURCE = readFileSync(
 function createEnvironment() {
   class MockContext2D {
     constructor() {
-      this.canvas = {width: 300, height: 150};
+      this.__getterCounts = {canvas: 0, filter: 0};
+      this.__canvas = {width: 300, height: 150};
       this.lineWidth = 1;
       this.lineJoin = 'miter';
+      this.lineCap = 'butt';
       this.miterLimit = 10;
+      this.globalCompositeOperation = 'source-over';
       this.shadowBlur = 0;
       this.shadowOffsetX = 0;
       this.shadowOffsetY = 0;
-      this.filter = 'none';
+      this.__filter = 'none';
       this.__calls = {
         beginPath: 0,
         moveTo: 0,
@@ -35,6 +38,20 @@ function createEnvironment() {
       this.__transform = {a: 1, b: 0, c: 0, d: 1, e: 0, f: 0};
       this.__transformStack = [];
       this.__getTransformCalls = 0;
+    }
+
+    get canvas() {
+      this.__getterCounts.canvas++;
+      return this.__canvas;
+    }
+
+    get filter() {
+      this.__getterCounts.filter++;
+      return this.__filter;
+    }
+
+    set filter(value) {
+      this.__filter = value;
     }
 
     __recordGeometry(name, args) {
@@ -862,4 +879,105 @@ test('transform caches stay independent across contexts', () => {
   assert.equal(second.__calls.fill, 1);
   assert.equal(first.__getTransformCalls, 1);
   assert.equal(second.__getTransformCalls, 1);
+});
+
+const DESTRUCTIVE_COMPOSITE_MODES = [
+  'copy',
+  'source-in',
+  'source-out',
+  'destination-in',
+  'destination-atop',
+];
+
+for (const mode of DESTRUCTIVE_COMPOSITE_MODES) {
+  test(`culling stays native with ${mode} composite operation`, () => {
+    const ctx = createEnvironment().createContext();
+    ctx.globalCompositeOperation = mode;
+
+    tracePolygon(ctx, [[400, 0], [410, 0], [410, 10], [400, 10]]);
+    ctx.fill();
+    ctx.stroke();
+    ctx.drawImage({width: 20, height: 20}, 400, 10, 20, 20);
+
+    assert.equal(ctx.__calls.fill, 1);
+    assert.equal(ctx.__calls.stroke, 1);
+    assert.equal(ctx.__calls.drawImage, 1);
+  });
+}
+
+test('stroke margin accounts for square caps', () => {
+  const roundJoin = createEnvironment().createContext();
+  roundJoin.lineWidth = 20;
+  roundJoin.lineJoin = 'round';
+  roundJoin.lineCap = 'square';
+
+  tracePolygon(roundJoin, [[-22, 20], [-12, 10]], false);
+  roundJoin.stroke();
+  assert.equal(roundJoin.__calls.stroke, 1);
+
+  const miterJoin = createEnvironment().createContext();
+  miterJoin.lineWidth = 20;
+  miterJoin.lineJoin = 'miter';
+  miterJoin.miterLimit = 1;
+  miterJoin.lineCap = 'square';
+
+  tracePolygon(miterJoin, [[-22, 20], [-12, 10]], false);
+  miterJoin.stroke();
+  assert.equal(miterJoin.__calls.stroke, 1);
+});
+
+test('canvas resize clears stale path bounds', () => {
+  const ctx = createEnvironment().createContext();
+
+  tracePolygon(ctx, [[100, 0], [110, 0], [110, 10], [100, 10]]);
+  ctx.fill();
+  ctx.canvas.width = 50;
+  ctx.fill();
+  ctx.fill();
+
+  assert.equal(ctx.__getTransformCalls, 2);
+  assert.equal(ctx.__calls.fill, 2);
+});
+
+test('visible paths skip effect getters and offscreen checks read once', () => {
+  const ctx = createEnvironment().createContext();
+
+  tracePolygon(ctx, [[0, 0], [10, 0], [10, 10], [0, 10]]);
+  ctx.__getterCounts.canvas = 0;
+  ctx.__getterCounts.filter = 0;
+  ctx.fill();
+
+  assert.equal(ctx.__calls.fill, 1);
+  assert.equal(ctx.__getterCounts.canvas, 1);
+  assert.equal(ctx.__getterCounts.filter, 0);
+
+  tracePolygon(ctx, [[400, 0], [410, 0], [410, 10], [400, 10]]);
+  ctx.__getterCounts.canvas = 0;
+  ctx.__getterCounts.filter = 0;
+  ctx.fill();
+
+  assert.equal(ctx.__calls.fill, 1);
+  assert.equal(ctx.__getterCounts.canvas, 1);
+  assert.equal(ctx.__getterCounts.filter, 1);
+});
+
+test('visible drawImage skips effect getters and offscreen reads once', () => {
+  const ctx = createEnvironment().createContext();
+  const image = {width: 20, height: 20};
+
+  ctx.__getterCounts.canvas = 0;
+  ctx.__getterCounts.filter = 0;
+  ctx.drawImage(image, 10, 10);
+
+  assert.equal(ctx.__calls.drawImage, 1);
+  assert.equal(ctx.__getterCounts.canvas, 1);
+  assert.equal(ctx.__getterCounts.filter, 0);
+
+  ctx.__getterCounts.canvas = 0;
+  ctx.__getterCounts.filter = 0;
+  ctx.drawImage(image, 400, 10);
+
+  assert.equal(ctx.__calls.drawImage, 1);
+  assert.equal(ctx.__getterCounts.canvas, 1);
+  assert.equal(ctx.__getterCounts.filter, 1);
 });
