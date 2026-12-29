@@ -15,7 +15,7 @@
   ];
 
   const originals = {};
-  const states = new WeakMap();
+  let states = new WeakMap();
   let active = false;
   let timer = null;
   let stats = null;
