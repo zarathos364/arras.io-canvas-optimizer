@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         arras.io canvas optimizer
 // @namespace    https://github.com/zarathos364/arras.io-canvas-optimizer
-// @version      0.0.5
+// @version      0.0.6
 // @description  Experimental Canvas 2D optimization userscript for arras.io.
 // @match        *://arras.io/*
 // @run-at       document-start
