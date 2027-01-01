@@ -10,6 +10,7 @@ const plugin = {
     version: '0.0.1',
     namespace: 'local',
   },
+  /** @type {!Record<string, *>} */
   configs: {},
   rules: {
     'no-computed-inline-hook': noComputedInlineHook,

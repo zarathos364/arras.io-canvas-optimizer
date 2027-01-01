@@ -3,6 +3,7 @@ import globals from 'globals';
 import {defineConfig} from 'eslint/config';
 import localPlugin from 'eslint-plugin-local';
 
+/** @type {import('eslint').Linter.RulesRecord} */
 const sharedRules = {
   'complexity': ['error', 15],
   'max-depth': ['error', 4],

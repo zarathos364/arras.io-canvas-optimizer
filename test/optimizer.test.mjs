@@ -82,11 +82,13 @@ function createEnvironment(options = {}) {
     beginPath() {
       this.__calls.beginPath++;
     }
-    moveTo() {
+    moveTo(...args) {
       this.__calls.moveTo++;
+      this.__lastArgs = args;
     }
-    lineTo() {
+    lineTo(...args) {
       this.__calls.lineTo++;
+      this.__lastArgs = args;
     }
     closePath() {
       this.__calls.closePath++;
@@ -108,23 +110,29 @@ function createEnvironment(options = {}) {
       this.__transform = {a: 1, b: 0, c: 0, d: 1, e: 0, f: 0};
       this.__transformStack = [];
     }
-    fillRect() {
+    fillRect(...args) {
       this.__calls.fillRect++;
+      this.__lastArgs = args;
     }
-    strokeRect() {
+    strokeRect(...args) {
       this.__calls.strokeRect++;
+      this.__lastArgs = args;
     }
-    clearRect() {
+    clearRect(...args) {
       this.__calls.clearRect++;
+      this.__lastArgs = args;
     }
-    fillText() {
+    fillText(...args) {
       this.__calls.fillText++;
+      this.__lastArgs = args;
     }
-    strokeText() {
+    strokeText(...args) {
       this.__calls.strokeText++;
+      this.__lastArgs = args;
     }
-    putImageData() {
+    putImageData(...args) {
       this.__calls.putImageData++;
+      this.__lastArgs = args;
     }
     __multiplyTransform(a, b, c, d, e, f) {
       const m = this.__transform;
@@ -487,6 +495,7 @@ test('offscreen arcTo path keeps native draw', () => {
   assert.equal(ctx.__calls.stroke, 1);
 });
 
+/** @type {!Array<!Array<any>>} */
 const NON_FINITE_GEOMETRY_CASES = [
   ['rect', (ctx) => ctx.rect(Infinity, 0, 10, 10)],
   ['arc', (ctx) => ctx.arc(NaN, 0, 5, 0, Math.PI * 2)],
@@ -509,6 +518,7 @@ for (const [name, addGeometry] of NON_FINITE_GEOMETRY_CASES) {
   });
 }
 
+/** @type {!Array<!Array<any>>} */
 const GEOMETRY_CASES = [
   ['arc', [0, 0, 5, 0, Math.PI * 2]],
   ['ellipse', [0, 0, 5, 5, 0, 0, Math.PI * 2]],
@@ -835,6 +845,7 @@ test('transform cache is reused between draw checks', () => {
   assert.equal(ctx.__getTransformCalls, 1);
 });
 
+/** @type {!Array<!Array<any>>} */
 const TRANSFORM_INVALIDATIONS = [
   ['setTransform', (ctx) => ctx.setTransform(1, 0, 0, 1, 400, 0), true],
   ['transform', (ctx) => ctx.transform(1, 0, 0, 1, 400, 0), true],
@@ -901,6 +912,7 @@ test('transform cache invalidates on reset', () => {
   assert.equal(ctx.__calls.fill, 1);
 });
 
+/** @type {!Array<!Array<any>>} */
 const RESIZE_CASES = [
   ['width', [[100, 0], [110, 0], [110, 10], [100, 10]]],
   ['height', [[0, 100], [10, 100], [10, 110], [0, 110]]],

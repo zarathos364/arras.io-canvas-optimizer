@@ -15,7 +15,9 @@ function createEnvironment(options = {}) {
   const observers = [];
   let nativeFillCalls = 0;
 
-  class MockContext2D {}
+  class MockContext2D {
+    fill() {}
+  }
   const originalFill = function() {
     nativeFillCalls++;
   };

@@ -1,3 +1,4 @@
+/** @type {import('eslint').Rule.RuleModule} */
 export default {
   meta: {
     type: 'problem',
@@ -11,6 +12,10 @@ export default {
     },
   },
   create(context) {
+    /**
+     * @param {import('eslint').Rule.Node} node
+     * @return {boolean}
+     */
     function isGlobalScopeAlias(node) {
       const parent = node.parent;
       return Boolean(
@@ -21,6 +26,10 @@ export default {
           parent.init === node);
     }
 
+    /**
+     * @param {import('eslint').Rule.Node} node
+     * @return {boolean}
+     */
     function isPropertyName(node) {
       const parent = node.parent;
       if (!parent) {
