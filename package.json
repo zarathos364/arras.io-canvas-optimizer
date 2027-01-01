@@ -9,7 +9,7 @@
     "check": "node --check index.js",
     "lint": "eslint index.js scripts/*.js eslint-rules/ test/",
     "test": "node --test test/*.test.mjs test/eslint/*.test.mjs",
-    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.node.json"
+    "typecheck": "tsc --noEmit -p tsconfig.browser.json && tsc --noEmit -p tsconfig.node.json"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

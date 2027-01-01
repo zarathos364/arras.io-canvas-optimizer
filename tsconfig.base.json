@@ -2,9 +2,6 @@
   "compilerOptions": {
     "allowJs": true,
     "checkJs": true,
-    "strict": true,
-    "noUncheckedIndexedAccess": true,
-    "exactOptionalPropertyTypes": true,
     "noImplicitReturns": true,
     "noFallthroughCasesInSwitch": true,
     "noUnusedLocals": true,
@@ -14,8 +11,6 @@
     "forceConsistentCasingInFileNames": true,
     "noEmit": true,
     "target": "ES2022",
-    "lib": ["ES2022", "DOM"],
     "skipLibCheck": true
-  },
-  "include": ["index.js"]
+  }
 }
