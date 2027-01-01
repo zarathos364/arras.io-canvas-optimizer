@@ -33,9 +33,11 @@
 
   /** @typedef {'empty'|'known'|'unknown'} PathKind */
 
+  /** @typedef {!HTMLCanvasElement|!OffscreenCanvas} CanvasLike */
+
   /** @typedef {{kind: !PathKind, hasCurrentPoint: boolean, minX: number, minY: number, maxX: number, maxY: number}} PathTrack */
 
-  /** @typedef {{a: number, b: number, c: number, d: number, e: number, f: number, width: number, height: number, valid: boolean, canvas: ?HTMLCanvasElement}} TransformCache */
+  /** @typedef {{a: number, b: number, c: number, d: number, e: number, f: number, width: number, height: number, valid: boolean, canvas: ?CanvasLike}} TransformCache */
 
   const TRANSFORM_INVALIDATING_METHODS = [
     'setTransform',
@@ -691,12 +693,13 @@
    * Returns the context canvas, reusing the transform cache reference to avoid
    * an extra canvas getter read on already checked contexts.
    *
-   * @param {!CanvasRenderingContext2D} ctx
-   * @return {!HTMLCanvasElement}
+   * @param {!CanvasRenderingContext2D|!OffscreenCanvasRenderingContext2D} ctx
+   * @return {!CanvasLike}
    * @see https://developer.mozilla.org/en-US/docs/Web/API/CanvasRenderingContext2D/canvas
    */
   function getContextCanvas(ctx) {
-    const transformCache = transformCaches.get(ctx);
+    const transformCache = transformCaches.get(
+        /** @type {!CanvasRenderingContext2D} */ (ctx));
     if (transformCache && transformCache.canvas) {
       return transformCache.canvas;
     }
@@ -706,7 +709,7 @@
   /**
    * Invalidates the destination canvas cache entry before a drawing call.
    *
-   * @param {!CanvasRenderingContext2D} ctx
+   * @param {!CanvasRenderingContext2D|!OffscreenCanvasRenderingContext2D} ctx
    */
   function invalidateDrawImageCacheForContext(ctx) {
     invalidateDrawImageCacheSource(getContextCanvas(ctx));
@@ -912,13 +915,39 @@
    * becomes stale first.
    *
    * @param {(...args: any[]) => any} original
-   * @return {(this: CanvasRenderingContext2D, ...args: any[]) => any}
+   * @return {(this: CanvasRenderingContext2D|OffscreenCanvasRenderingContext2D, ...args: any[]) => any}
    */
   function createDrawImageCacheInvalidator(original) {
     return function() {
       invalidateDrawImageCacheForContext(this);
       return Reflect.apply(original, this, arguments);
     };
+  }
+
+  /**
+   * Installs cache invalidation hooks on OffscreenCanvas 2D contexts too, so
+   * OffscreenCanvas sources cannot keep stale cached bitmaps after mutations.
+   */
+  function installOffscreenCanvasInvalidationHooks() {
+    if (typeof OffscreenCanvasRenderingContext2D === 'undefined') {
+      return;
+    }
+    const offscreenProto =
+      /** @type {!Object<string, *>} */ (
+        OffscreenCanvasRenderingContext2D.prototype);
+    const methods = [
+      ...DRAW_IMAGE_CACHE_INVALIDATING_METHODS,
+      'fill',
+      'stroke',
+      'drawImage',
+      'reset',
+    ];
+    for (const name of methods) {
+      const original = offscreenProto[name];
+      if (typeof original === 'function') {
+        offscreenProto[name] = createDrawImageCacheInvalidator(original);
+      }
+    }
   }
 
   /**
@@ -1028,7 +1057,7 @@
     if (typeof proto.reset === 'function') {
       const originalReset = proto.reset;
       proto.reset = function() {
-        resetPathTrack(getPathTrack(this));
+        resetPathForNewPath(this);
         invalidateTransform(this);
         invalidateDrawImageCacheForContext(this);
         return originalReset.call(this);
@@ -1089,6 +1118,7 @@
         methods[name] = createDrawImageCacheInvalidator(original);
       }
     }
+    installOffscreenCanvasInvalidationHooks();
   }
 
   installHooks();

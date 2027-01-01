@@ -201,10 +201,73 @@ function createEnvironment(options = {}) {
     }
   }
 
+  class MockOffscreenContext2D {
+    constructor(canvas) {
+      this.__canvas = canvas;
+      this.__calls = {
+        fill: 0,
+        stroke: 0,
+        fillRect: 0,
+        strokeRect: 0,
+        clearRect: 0,
+        fillText: 0,
+        strokeText: 0,
+        putImageData: 0,
+        drawImage: 0,
+        reset: 0,
+      };
+    }
+
+    get canvas() {
+      return this.__canvas;
+    }
+
+    fill(...args) {
+      this.__calls.fill++;
+      this.__lastArgs = args;
+    }
+    stroke(...args) {
+      this.__calls.stroke++;
+      this.__lastArgs = args;
+    }
+    fillRect(...args) {
+      this.__calls.fillRect++;
+      this.__lastArgs = args;
+    }
+    strokeRect(...args) {
+      this.__calls.strokeRect++;
+      this.__lastArgs = args;
+    }
+    clearRect(...args) {
+      this.__calls.clearRect++;
+      this.__lastArgs = args;
+    }
+    fillText(...args) {
+      this.__calls.fillText++;
+      this.__lastArgs = args;
+    }
+    strokeText(...args) {
+      this.__calls.strokeText++;
+      this.__lastArgs = args;
+    }
+    putImageData(...args) {
+      this.__calls.putImageData++;
+      this.__lastArgs = args;
+    }
+    drawImage(...args) {
+      this.__calls.drawImage++;
+      this.__lastArgs = args;
+    }
+    reset() {
+      this.__calls.reset++;
+    }
+  }
+
   const sandbox = {
     CanvasRenderingContext2D: MockContext2D,
     HTMLCanvasElement: MockHTMLCanvasElement,
     OffscreenCanvas: MockOffscreenCanvas,
+    OffscreenCanvasRenderingContext2D: MockOffscreenContext2D,
   };
   if (options.createImageBitmap) {
     sandbox.createImageBitmap = options.createImageBitmap;
@@ -224,6 +287,8 @@ function createEnvironment(options = {}) {
       new MockHTMLCanvasElement(width, height),
     createOffscreenCanvas: (width, height) =>
       new MockOffscreenCanvas(width, height),
+    createOffscreenContext: (canvas) =>
+      new MockOffscreenContext2D(canvas),
     getConfig: () => sandbox.ARRAS_CANVAS_OPTIMIZER_CONFIG,
   };
 }
@@ -1206,6 +1271,22 @@ test('drawImage cache supports OffscreenCanvas sources', async () => {
   const cachedBitmap = await primeCachedDrawImage(ctx, source);
 
   assert.equal(cachedBitmap, env.created[0]);
+});
+
+test('drawImage cache invalidates when an OffscreenCanvas source changes', async () => {
+  const env = createBitmapEnvironment();
+  const source = env.createOffscreenCanvas(64, 32);
+  const sourceCtx = env.createOffscreenContext(source);
+  const ctx = env.createContext();
+  const cachedBitmap = await primeCachedDrawImage(ctx, source);
+  assert.equal(cachedBitmap, env.created[0]);
+
+  sourceCtx.fillRect(0, 0, 1, 1);
+  assert.equal(env.closed.includes(cachedBitmap), true);
+
+  ctx.drawImage(source, 0, 0);
+  assert.equal(ctx.__drawImageArgs[0], source);
+  assert.equal(env.created.length, 2);
 });
 
 test('drawImage cache invalidates when the source canvas is drawn on', async () => {
