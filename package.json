@@ -2,15 +2,20 @@
   "name": "arrasio-canvas-optimizer",
   "version": "0.0.5",
   "private": true,
+  "engines": {
+    "node": ">=20.19"
+  },
   "scripts": {
     "check": "node --check index.js",
-    "lint": "eslint index.js scripts/*.js test/",
-    "test": "node --test",
+    "lint": "eslint index.js scripts/*.js eslint-rules/ test/",
+    "test": "node --test test/*.test.mjs test/eslint/*.test.mjs",
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
+    "@types/node": "^26.6.12",
     "eslint": "^10.17.0",
+    "eslint-plugin-local": "file:eslint-rules",
     "globals": "^17.15.1",
     "typescript": "^7.1.2"
   }

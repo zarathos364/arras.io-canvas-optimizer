@@ -1,10 +1,17 @@
 /*
 
+# dirs
+!/docs/
+!/eslint-rules/
 !/probes/
 !/scripts/
 !/test/
+
+# files
 !/.gitignore
+!/.npmrc
 !/AGENTS.md
+!/README.md
 !/eslint.config.mjs
 !/index.js
 !/package-lock.json

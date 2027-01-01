@@ -1,6 +1,7 @@
 import js from '@eslint/js';
 import globals from 'globals';
 import {defineConfig} from 'eslint/config';
+import localPlugin from 'eslint-plugin-local';
 
 const sharedRules = {
   'complexity': ['error', 15],
@@ -11,12 +12,6 @@ const sharedRules = {
   'no-eval': 'error',
   'no-implied-eval': 'error',
   'no-new-func': 'error',
-  'no-restricted-syntax': ['error', {
-    selector:
-        "AssignmentExpression[left.type='MemberExpression'][left.computed=true][right.type='FunctionExpression']",
-    message:
-        'Extract a named hook factory instead of assigning an inline function to a computed property.',
-  }],
   'no-return-assign': 'error',
   'no-self-compare': 'error',
   'no-shadow': ['error', {builtinGlobals: false}],
@@ -31,8 +26,8 @@ const sharedRules = {
 
 export default defineConfig([
   {
-    plugins: {js},
-    extends: ['js/recommended'],
+    plugins: {js, local: localPlugin},
+    extends: ['js/recommended', 'local/recommended'],
     linterOptions: {
       noInlineConfig: true,
       reportUnusedDisableDirectives: 'error',
