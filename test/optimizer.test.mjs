@@ -6,11 +6,25 @@ import vm from 'node:vm';
 const OPTIMIZER_SOURCE = readFileSync(
     new URL('../index.js', import.meta.url), 'utf8');
 
-function createEnvironment() {
+function createEnvironment(options = {}) {
+  class MockHTMLCanvasElement {
+    constructor(width = 300, height = 150) {
+      this.width = width;
+      this.height = height;
+    }
+  }
+
+  class MockOffscreenCanvas {
+    constructor(width = 300, height = 150) {
+      this.width = width;
+      this.height = height;
+    }
+  }
+
   class MockContext2D {
-    constructor() {
+    constructor(canvas = new MockHTMLCanvasElement()) {
       this.__getterCounts = {canvas: 0, filter: 0};
-      this.__canvas = {width: 300, height: 150};
+      this.__canvas = canvas;
       this.lineWidth = 1;
       this.lineJoin = 'miter';
       this.lineCap = 'butt';
@@ -29,6 +43,12 @@ function createEnvironment() {
         fill: 0,
         drawImage: 0,
         reset: 0,
+        fillRect: 0,
+        strokeRect: 0,
+        clearRect: 0,
+        fillText: 0,
+        strokeText: 0,
+        putImageData: 0,
       };
       this.__strokeArgs = null;
       this.__fillArgs = null;
@@ -87,6 +107,24 @@ function createEnvironment() {
       this.__calls.reset++;
       this.__transform = {a: 1, b: 0, c: 0, d: 1, e: 0, f: 0};
       this.__transformStack = [];
+    }
+    fillRect() {
+      this.__calls.fillRect++;
+    }
+    strokeRect() {
+      this.__calls.strokeRect++;
+    }
+    clearRect() {
+      this.__calls.clearRect++;
+    }
+    fillText() {
+      this.__calls.fillText++;
+    }
+    strokeText() {
+      this.__calls.strokeText++;
+    }
+    putImageData() {
+      this.__calls.putImageData++;
     }
     __multiplyTransform(a, b, c, d, e, f) {
       const m = this.__transform;
@@ -155,12 +193,30 @@ function createEnvironment() {
     }
   }
 
-  vm.runInNewContext(OPTIMIZER_SOURCE, {
+  const sandbox = {
     CanvasRenderingContext2D: MockContext2D,
-  }, {filename: 'arras.io-canvas-optimizer.js'});
+    HTMLCanvasElement: MockHTMLCanvasElement,
+    OffscreenCanvas: MockOffscreenCanvas,
+  };
+  if (options.createImageBitmap) {
+    sandbox.createImageBitmap = options.createImageBitmap;
+  }
+  if (options.performance) {
+    sandbox.performance = options.performance;
+  }
+
+  const context = vm.createContext(sandbox);
+  vm.runInContext(OPTIMIZER_SOURCE, context, {
+    filename: 'arras.io-canvas-optimizer.js',
+  });
 
   return {
-    createContext: () => new MockContext2D(),
+    createContext: (canvas) => new MockContext2D(canvas),
+    createCanvas: (width, height) =>
+      new MockHTMLCanvasElement(width, height),
+    createOffscreenCanvas: (width, height) =>
+      new MockOffscreenCanvas(width, height),
+    getConfig: () => sandbox.ARRAS_CANVAS_OPTIMIZER_CONFIG,
   };
 }
 
@@ -980,4 +1036,402 @@ test('visible drawImage skips effect getters and offscreen reads once', () => {
   assert.equal(ctx.__calls.drawImage, 1);
   assert.equal(ctx.__getterCounts.canvas, 1);
   assert.equal(ctx.__getterCounts.filter, 1);
+});
+
+function createBitmapEnvironment() {
+  let now = 1000;
+  const created = [];
+  const closed = [];
+  const createImageBitmap = (source) => {
+    const bitmap = {
+      source,
+      width: source.width,
+      height: source.height,
+      close() {
+        closed.push(bitmap);
+      },
+    };
+    created.push(bitmap);
+    return Promise.resolve(bitmap);
+  };
+  const env = createEnvironment({
+    createImageBitmap,
+    performance: {now: () => now},
+  });
+  return {
+    ...env,
+    created,
+    closed,
+    advance(ms) {
+      now += ms;
+    },
+  };
+}
+
+function flushPromises() {
+  return new Promise((resolve) => setImmediate(resolve));
+}
+
+async function primeCachedDrawImage(ctx, source) {
+  ctx.drawImage(source, 0, 0);
+  ctx.drawImage(source, 0, 0);
+  await flushPromises();
+  ctx.drawImage(source, 0, 0);
+  return ctx.__drawImageArgs[0];
+}
+
+function createDeferredBitmapEnvironment() {
+  let resolveBitmap;
+  const closed = [];
+  const env = createEnvironment({
+    createImageBitmap: () => new Promise((resolve) => {
+      resolveBitmap = resolve;
+    }),
+    performance: {now: () => 1000},
+  });
+  return {
+    ...env,
+    resolve(bitmap) {
+      resolveBitmap(bitmap);
+    },
+    closed,
+    createBitmap() {
+      const bitmap = {
+        close() {
+          closed.push(bitmap);
+        },
+      };
+      return bitmap;
+    },
+  };
+}
+
+// The first draw initializes source state, the next 9 create bitmaps, and the
+// 11th counts as the 10th creation attempt that enters bypass.
+async function driveSourceToBypass(source, sourceCtx, ctx) {
+  for (let i = 0; i < 11; i++) {
+    ctx.drawImage(source, 0, 0);
+    await flushPromises();
+    sourceCtx.fillRect(0, 0, 1, 1);
+  }
+}
+
+test('global config defaults enable both features', () => {
+  const env = createEnvironment();
+  const config = env.getConfig();
+
+  assert.equal(config.offscreenCulling, true);
+  assert.equal(config.drawImageCache, true);
+});
+
+test('offscreenCulling config disables and re-enables culling live', () => {
+  const env = createEnvironment();
+  const config = env.getConfig();
+  const ctx = env.createContext();
+  const image = {width: 20, height: 20};
+
+  tracePolygon(ctx, [[400, 0], [410, 0], [410, 10], [400, 10]]);
+  ctx.fill();
+  ctx.drawImage(image, 400, 10, 20, 20);
+  assert.equal(ctx.__calls.fill, 0);
+  assert.equal(ctx.__calls.drawImage, 0);
+
+  config.offscreenCulling = false;
+  tracePolygon(ctx, [[400, 0], [410, 0], [410, 10], [400, 10]]);
+  ctx.fill();
+  ctx.drawImage(image, 400, 10, 20, 20);
+  assert.equal(ctx.__calls.fill, 1);
+  assert.equal(ctx.__calls.drawImage, 1);
+
+  config.offscreenCulling = true;
+  tracePolygon(ctx, [[400, 0], [410, 0], [410, 10], [400, 10]]);
+  ctx.fill();
+  ctx.drawImage(image, 400, 10, 20, 20);
+  assert.equal(ctx.__calls.fill, 1);
+  assert.equal(ctx.__calls.drawImage, 1);
+});
+
+test('geometry added while culling is off keeps the next fill native', () => {
+  const env = createEnvironment();
+  const config = env.getConfig();
+  const ctx = env.createContext();
+
+  tracePolygon(ctx, [[400, 0], [410, 0], [410, 10], [400, 10]]);
+  ctx.fill();
+  assert.equal(ctx.__calls.fill, 0);
+
+  config.offscreenCulling = false;
+  ctx.lineTo(10, 10);
+  config.offscreenCulling = true;
+  ctx.fill();
+  assert.equal(ctx.__calls.fill, 1);
+});
+
+test('drawImage cache uses ImageBitmap from the second canvas call', async () => {
+  const env = createBitmapEnvironment();
+  const source = env.createCanvas(80, 60);
+  const ctx = env.createContext();
+
+  ctx.drawImage(source, 10, 10);
+  assert.equal(ctx.__drawImageArgs[0], source);
+  assert.equal(env.created.length, 0);
+
+  ctx.drawImage(source, 10, 10);
+  assert.equal(ctx.__drawImageArgs[0], source);
+  assert.equal(env.created.length, 1);
+
+  await flushPromises();
+  ctx.drawImage(source, 10, 10);
+  assert.equal(ctx.__drawImageArgs[0], env.created[0]);
+  assert.equal(env.created.length, 1);
+});
+
+test('drawImage cache supports OffscreenCanvas sources', async () => {
+  const env = createBitmapEnvironment();
+  const source = env.createOffscreenCanvas(64, 32);
+  const ctx = env.createContext();
+
+  const cachedBitmap = await primeCachedDrawImage(ctx, source);
+
+  assert.equal(cachedBitmap, env.created[0]);
+});
+
+test('drawImage cache invalidates when the source canvas is drawn on', async () => {
+  const env = createBitmapEnvironment();
+  const source = env.createCanvas(80, 60);
+  const sourceCtx = env.createContext(source);
+  const ctx = env.createContext();
+  const firstBitmap = await primeCachedDrawImage(ctx, source);
+
+  sourceCtx.fillRect(0, 0, 10, 10);
+  assert.equal(env.closed.includes(firstBitmap), true);
+
+  ctx.drawImage(source, 0, 0);
+  assert.equal(ctx.__drawImageArgs[0], source);
+  assert.equal(env.created.length, 2);
+
+  await flushPromises();
+  ctx.drawImage(source, 0, 0);
+  assert.equal(ctx.__drawImageArgs[0], env.created[1]);
+});
+
+test('drawImageCache config disables caching live and closes bitmaps', async () => {
+  const env = createBitmapEnvironment();
+  const config = env.getConfig();
+  const source = env.createCanvas(80, 60);
+  const ctx = env.createContext();
+  const firstBitmap = await primeCachedDrawImage(ctx, source);
+
+  config.drawImageCache = false;
+  ctx.drawImage(source, 0, 0);
+  assert.equal(ctx.__drawImageArgs[0], source);
+  assert.equal(env.closed.includes(firstBitmap), true);
+  ctx.drawImage(source, 0, 0);
+  assert.equal(env.created.length, 1);
+
+  config.drawImageCache = true;
+  ctx.drawImage(source, 0, 0);
+  assert.equal(env.created.length, 2);
+  await flushPromises();
+  ctx.drawImage(source, 0, 0);
+  assert.equal(ctx.__drawImageArgs[0], env.created[1]);
+});
+
+test('drawImage cache does not create bitmaps when disabled before drawing', () => {
+  const env = createBitmapEnvironment();
+  env.getConfig().drawImageCache = false;
+  const source = env.createCanvas(80, 60);
+  const ctx = env.createContext();
+
+  ctx.drawImage(source, 0, 0);
+  ctx.drawImage(source, 0, 0);
+  ctx.drawImage(source, 0, 0);
+
+  assert.equal(ctx.__drawImageArgs[0], source);
+  assert.equal(env.created.length, 0);
+});
+
+test('drawImage cache bypasses a high-churn canvas source', async () => {
+  const env = createBitmapEnvironment();
+  const source = env.createCanvas(80, 60);
+  const sourceCtx = env.createContext(source);
+  const ctx = env.createContext();
+
+  await driveSourceToBypass(source, sourceCtx, ctx);
+  assert.equal(env.created.length, 9);
+
+  ctx.drawImage(source, 0, 0);
+  assert.equal(ctx.__drawImageArgs[0], source);
+  assert.equal(env.created.length, 9);
+
+  env.advance(5000);
+  ctx.drawImage(source, 0, 0);
+  assert.equal(env.created.length, 10);
+  await flushPromises();
+  ctx.drawImage(source, 0, 0);
+  assert.equal(ctx.__drawImageArgs[0], env.created[9]);
+});
+
+test('drawImage cache escalates bypass cooldown and caps it at 30s', async () => {
+  const env = createBitmapEnvironment();
+  const source = env.createCanvas(80, 60);
+  const sourceCtx = env.createContext(source);
+  const ctx = env.createContext();
+
+  await driveSourceToBypass(source, sourceCtx, ctx);
+  assert.equal(env.created.length, 9); // initial 5s bypass
+
+  // 5s cooldown elapsed; the next burst doubles the cooldown to 10s.
+  env.advance(5000);
+  await driveSourceToBypass(source, sourceCtx, ctx);
+  assert.equal(env.created.length, 18);
+
+  // Still inside the 10s cooldown after 5s.
+  env.advance(5000);
+  ctx.drawImage(source, 0, 0);
+  assert.equal(ctx.__drawImageArgs[0], source);
+  assert.equal(env.created.length, 18);
+
+  // 10s cooldown elapsed; the next burst doubles the cooldown to 20s.
+  env.advance(5000);
+  await driveSourceToBypass(source, sourceCtx, ctx);
+  assert.equal(env.created.length, 27);
+
+  // Still inside the 20s cooldown after 10s.
+  env.advance(10000);
+  ctx.drawImage(source, 0, 0);
+  assert.equal(ctx.__drawImageArgs[0], source);
+  assert.equal(env.created.length, 27);
+
+  // 20s cooldown elapsed; the next burst is capped at 30s.
+  env.advance(10000);
+  await driveSourceToBypass(source, sourceCtx, ctx);
+  assert.equal(env.created.length, 36);
+
+  // Still inside the capped 30s cooldown after 20s.
+  env.advance(20000);
+  ctx.drawImage(source, 0, 0);
+  assert.equal(ctx.__drawImageArgs[0], source);
+  assert.equal(env.created.length, 36);
+
+  // 30s cooldown elapsed; creation resumes.
+  env.advance(10000);
+  ctx.drawImage(source, 0, 0);
+  assert.equal(ctx.__drawImageArgs[0], source);
+  assert.equal(env.created.length, 37);
+});
+
+test('drawImage cache resets bypass cooldown after 60s quiet', async () => {
+  const env = createBitmapEnvironment();
+  const source = env.createCanvas(80, 60);
+  const sourceCtx = env.createContext(source);
+  const ctx = env.createContext();
+
+  await driveSourceToBypass(source, sourceCtx, ctx);
+  assert.equal(env.created.length, 9);
+
+  // Exit the first 5s bypass, then stay quiet for more than 60s.
+  env.advance(5000 + 60001);
+  await driveSourceToBypass(source, sourceCtx, ctx);
+  assert.equal(env.created.length, 18);
+
+  // The reset cooldown is 5s, not the previous escalated value.
+  env.advance(4000);
+  ctx.drawImage(source, 0, 0);
+  assert.equal(ctx.__drawImageArgs[0], source);
+  assert.equal(env.created.length, 18);
+
+  env.advance(1000);
+  ctx.drawImage(source, 0, 0);
+  assert.equal(ctx.__drawImageArgs[0], source);
+  assert.equal(env.created.length, 19);
+});
+
+test('drawImage cache invalidates when the source canvas is resized', async () => {
+  const env = createBitmapEnvironment();
+  const source = env.createCanvas(80, 60);
+  const ctx = env.createContext();
+  const firstBitmap = await primeCachedDrawImage(ctx, source);
+
+  source.width = 120;
+  ctx.drawImage(source, 0, 0);
+  assert.equal(env.closed.includes(firstBitmap), true);
+  assert.equal(ctx.__drawImageArgs[0], source);
+  assert.equal(env.created.length, 2);
+
+  await flushPromises();
+  ctx.drawImage(source, 0, 0);
+  assert.equal(ctx.__drawImageArgs[0], env.created[1]);
+});
+
+test('drawImage cache discards bitmaps resolving after source changes', async () => {
+  const env = createDeferredBitmapEnvironment();
+  const source = env.createCanvas(80, 60);
+  const sourceCtx = env.createContext(source);
+  const ctx = env.createContext();
+
+  ctx.drawImage(source, 0, 0);
+  ctx.drawImage(source, 0, 0);
+  sourceCtx.fillRect(0, 0, 1, 1);
+  const staleBitmap = env.createBitmap();
+  env.resolve(staleBitmap);
+  await flushPromises();
+
+  assert.equal(env.closed.includes(staleBitmap), true);
+});
+
+test('drawImage cache discards bitmaps resolving after cache is disabled', async () => {
+  const env = createDeferredBitmapEnvironment();
+  const source = env.createCanvas(80, 60);
+  const ctx = env.createContext();
+
+  ctx.drawImage(source, 0, 0);
+  ctx.drawImage(source, 0, 0);
+  env.getConfig().drawImageCache = false;
+  const pendingBitmap = env.createBitmap();
+  env.resolve(pendingBitmap);
+  await flushPromises();
+
+  assert.equal(env.closed.includes(pendingBitmap), true);
+});
+
+test('drawImage cache retries after creation throws or rejects', async () => {
+  let creationCalls = 0;
+  let cachedBitmap;
+  const env = createEnvironment({
+    createImageBitmap: () => {
+      creationCalls++;
+      if (creationCalls === 1) {
+        throw new Error('synchronous failure');
+      }
+      if (creationCalls === 2) {
+        return Promise.reject(new Error('asynchronous failure'));
+      }
+      cachedBitmap = {
+        close() {},
+      };
+      return Promise.resolve(cachedBitmap);
+    },
+    performance: {now: () => 1000},
+  });
+  const source = env.createCanvas(80, 60);
+  const ctx = env.createContext();
+
+  ctx.drawImage(source, 0, 0);
+  ctx.drawImage(source, 0, 0);
+  assert.equal(ctx.__drawImageArgs[0], source);
+  assert.equal(creationCalls, 1);
+
+  ctx.drawImage(source, 0, 0);
+  assert.equal(ctx.__drawImageArgs[0], source);
+  assert.equal(creationCalls, 2);
+
+  await flushPromises();
+  ctx.drawImage(source, 0, 0);
+  assert.equal(ctx.__drawImageArgs[0], source);
+  assert.equal(creationCalls, 3);
+
+  await flushPromises();
+  ctx.drawImage(source, 0, 0);
+  assert.equal(ctx.__drawImageArgs[0], cachedBitmap);
 });
